@@ -89,5 +89,24 @@ the tables after that.
 - `bank`: one trial per event, written with `hepsimlib.component.save_library`. All files of one bank must agree on the
   component (labels, half sizes, volume inventory) and on the manifest hash.
 
+Diagnostics over audited captures (each reports `diagnostic_only` and never admits a bank):
+
+- `compare REF CAND`: a reference and a candidate fixture with one fixed local entrance state; per-event observables
+  (component deposit, tracks, steps, first exits, neutral tracks, zero-deposit and at-rest steps) with means, standard
+  errors and a KS statistic. With `--exact`, every stored field compared by identity after an event-identity join
+  (event timings excluded; strings by value whatever their storage width; process-name fields by process class, so
+  `CoupledTransportation`, which Geant4 builds whenever a scoring manager exists, equals `Transportation`), and the
+  links and manifest tables exactly. Fields only newer recorders write go in `optional_fields` and are reported when
+  one side lacks them.
+- `partition FILE --face F`: a component recorded beside an unrecorded touching neighbour (`--neighbour`): after the
+  energy accounting, nothing may start in the neighbour and every crossing into it must be a first exit on face `F`.
+  Membership comes from touchable-path placements (`/<volume id>:<copy>/...`), as written by a recorder that places the
+  neighbour in the world beside the component (the Python API takes a `contains` hook for other formats). This
+  recorder places only the envelope in its world and writes bare volume names, so its captures are refused.
+- `inventory FILE`: the volume inventory (collapsed only when every event recorded the identical full inventory) and
+  every primary entrance and step with volume names and materials resolved per event.
+
+Each takes the audit (or, for `partition`, the accounting) as an argument, so a framework runs them with its own checks.
+
 Ported from the Mu2e fast simulation's capture modules (mu2e-fastsim-core a058b04), where they read the Mu2eG4
 recorder's output; the Mu2e-only checks (its status codes and kill process) stay there as audit checks.

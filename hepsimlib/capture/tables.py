@@ -32,6 +32,9 @@ BOOL = set("complete bankAdmissible entered ended preInside postInside firstExit
            "bornOnSurface exitAtBirth".split())
 VECTORS = {"translation": 3, "rotation": 9, "halfSize": 3}
 DIRECTORY = "capture"
+# Geant4 builds G4CoupledTransportation instead of G4Transportation whenever a G4ScoringManager exists, so the two
+# names are one process class when captures are compared.
+PROCESS_CLASSES = {"CoupledTransportation": "Transportation"}
 
 
 def frame(table, columns):
@@ -57,6 +60,17 @@ def match(left, right, on, label):
 
 def vectors(table, prefix, fields):
     return np.column_stack([table[prefix + field] for field in fields])
+
+
+def is_process_field(field):
+    """True for capture fields that hold a Geant4 process name."""
+    return field in ("creator", "stopProcess") or field.endswith("process")
+
+
+def process_class(values, classes=None):
+    """Map Geant4 process names to their process class (PROCESS_CLASSES by default); transport variants form one class."""
+    classes = PROCESS_CLASSES if classes is None else classes
+    return np.array([classes.get(str(v), str(v)) for v in np.ravel(values)], dtype=object).reshape(np.shape(values))
 
 
 def fnv1a(text):
