@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import tables as _tables
 from .audit import audit as _generic_audit, same
 from .tables import EVENT, LINKS, PROCESS_CLASSES, TABLES, frame, is_process_field, match, process_class, require, \
     unique, vectors
@@ -98,7 +97,7 @@ def compare_exact(reference, candidate, expected_events, *, audit=None, optional
     """
     audit = _audit(audit)
     optional_fields = {} if optional_fields is None else optional_fields
-    classes = _tables.PROCESS_CLASSES if process_classes is None else process_classes
+    classes = PROCESS_CLASSES if process_classes is None else process_classes
     excluded = list(excluded)
     audits = [audit(tables, expected_events) for tables in (reference, candidate)]
     equated, one_sided = {}, {}
@@ -147,23 +146,38 @@ def compare_exact(reference, candidate, expected_events, *, audit=None, optional
                     "not storage width; process-name fields compare by process class (process_classes)."}
 
 
+def _key_order(table):
+    """Row order by event identity, then track (links) or event alone (manifest): captures that hold the same rows
+    with the events in another order compare equal, as compare_exact joins on event identity."""
+    keys = [k for k in (*EVENT, "track") if k in table]
+    if not keys or not len(np.asarray(table[keys[0]])):
+        return slice(None)
+    return np.lexsort([np.asarray(table[k]) for k in reversed(keys)])
+
+
 def compare_links(reference, candidate, *, names=LINKS):
-    """Compare links and manifest tables exactly when both captures have them; report which side lacks them."""
+    """Compare links and manifest tables exactly when both captures have them; report which side lacks them.
+
+    Rows are matched by event identity (and track), not by storage order."""
     if reference is None or candidate is None:
         return {"links_compared": False, "reference_links": reference is not None,
                 "candidate_links": candidate is not None}
     for name in names:
         a, b = reference[name], candidate[name]
         require(set(a) == set(b), f"{name}: fieldset mismatch")
+        oa, ob = _key_order(a), _key_order(b)
         for field in sorted(a):
             av, bv = np.asarray(a[field]), np.asarray(b[field])
             require(av.shape == bv.shape, f"{name}.{field}: shape mismatch")
+            av, bv = av[oa], bv[ob]
             if _strings(av) and _strings(bv):
                 av, bv = av.astype(str), bv.astype(str)
             require(av.dtype == bv.dtype or (_strings(av) and _strings(bv)), f"{name}.{field}: dtype mismatch")
             require(np.array_equal(av, bv), f"{name}.{field}: exact field mismatch")
+    manifest = reference.get("manifest") if "manifest" in names else None
     return {"links_compared": True, "reference_links": True, "candidate_links": True,
-            "manifest_hash": str(reference["manifest"]["manifestHash"][0]) if len(reference["manifest"]["event"]) else ""}
+            "manifest_hash": str(manifest["manifestHash"][0]) if manifest is not None and len(manifest["event"])
+            else ""}
 
 
 __all__ = ["INCIDENT", "EXCLUDED", "PROCESS_CLASSES", "observables", "compare", "compare_exact", "compare_links"]

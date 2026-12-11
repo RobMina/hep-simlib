@@ -67,3 +67,52 @@ def test_accounting_hook(neighboured):
 
     result = partition.report(neighboured, None, 2, face="+z", accounting=hook)
     assert result["accounting"] == {"hooked": True} and calls == [2]
+
+
+def test_bare_volume_names_are_refused(neighboured):
+    """A recorder that writes bare placement names (hepsimlib's own) cannot show membership: refused, not passed."""
+    s = neighboured["steps"]
+    s["pre_placement"][:] = np.where(s["preInside"], "Envelope", "world")
+    s["post_placement"][:] = np.where(s["postInside"], "Envelope", "world")
+    with pytest.raises(ValueError, match="touchable paths"):
+        partition.report(neighboured, make_links(neighboured), 2, face="+z")
+
+
+def test_contains_hook(neighboured):
+    calls = []
+
+    def contains(placements, ids):
+        calls.append(len(ids))
+        return partition.placement_contains(placements, ids)
+
+    result = partition.report(neighboured, make_links(neighboured), 2, face="+z", contains=contains)
+    assert result["partition_passed"] and len(calls) == 3
+
+
+def test_missing_envelope_row_is_refused(neighboured):
+    v = neighboured["volumes"]
+    env = np.flatnonzero(v["name"] == neighboured["events"]["envelope"][0])
+    v["name"][env] = "Renamed"
+    with pytest.raises(ValueError, match="component envelope"):
+        partition.report(neighboured, None, 2, face="+z", accounting=lambda t, links, n: {})
+
+
+def test_cli(tmp_path, neighboured, capsys):
+    import json
+
+    import uproot
+
+    from hepsimlib.capture.__main__ import main
+    path, output = tmp_path / "capture.root", tmp_path / "partition.json"
+    links = make_links(neighboured)
+    with uproot.recreate(path) as root:
+        for name, table in {**neighboured, **links}.items():
+            root.mktree("capture/" + name, table)
+    argv = ["partition", str(path), "--expected-events", "2", "--face", "+z", "--output", str(output)]
+    assert main(argv) == 0
+    result = json.loads(output.read_text())
+    assert result["partition_passed"] and result["input"] == "capture.root" and result["face"] == "+z"
+    with pytest.raises(ValueError, match="clobber"):
+        main(argv)
+    with pytest.raises(SystemExit):
+        main(["partition", str(path), "--expected-events", "2", "--face", "z", "--output", str(tmp_path / "x.json")])

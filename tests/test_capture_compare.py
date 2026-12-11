@@ -327,6 +327,17 @@ def test_compare_links(tables):
         compare.compare_links(a, b)
 
 
+def test_compare_links_matches_rows_by_event_identity(tables):
+    a, b = make_links(tables), make_links(tables)
+    for name in ("links", "manifest"):
+        b[name] = {field: value[::-1].copy() for field, value in b[name].items()}
+    assert compare.compare_links(a, b)["links_compared"]
+    assert compare.compare_links(a, b, names=("links",))["manifest_hash"] == ""
+    b["links"]["creatorStep"][0] = 7
+    with pytest.raises(ValueError, match="links.creatorStep"):
+        compare.compare_links(a, b)
+
+
 def test_cli(tmp_path, tables, capsys):
     import json
 

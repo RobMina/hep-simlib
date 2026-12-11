@@ -100,6 +100,9 @@ Diagnostics over audited captures (each reports `diagnostic_only` and never admi
   one side lacks them.
 - `partition FILE --face F`: a component recorded beside an unrecorded touching neighbour (`--neighbour`): after the
   energy accounting, nothing may start in the neighbour and every crossing into it must be a first exit on face `F`.
+  Membership comes from touchable-path placements (`/<volume id>:<copy>/...`), as written by a recorder that places the
+  neighbour in the world beside the component (the Python API takes a `contains` hook for other formats). This
+  recorder places only the envelope in its world and writes bare volume names, so its captures are refused.
 - `inventory FILE`: the volume inventory (collapsed only when every event recorded the identical full inventory) and
   every primary entrance and step with volume names and materials resolved per event.
 
