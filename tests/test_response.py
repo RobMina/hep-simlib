@@ -173,3 +173,78 @@ def test_at_knob():
     np.testing.assert_allclose(mid["eff"], 0.5 * (lo["eff"] + hi["eff"]))
     with pytest.raises(ValueError, match="outside the grid"):
         R.at_knob(grid, 1.3, _interp)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_top_uniform_draws_the_last_node(dtype):
+    """u = 1 (float32 ndtr returns it for z above ~5.4): nq - TOP rounds to nq - 1 in float32, so i is capped."""
+    nq = 129
+    table = np.sort(np.random.default_rng(8).normal(size=(2, nq)), -1).astype(dtype)
+    u = np.ones(2, dtype)
+    i, w = R.interp_index(u, nq)
+    assert np.all(i <= nq - 2)
+    np.testing.assert_array_equal(R.sample(table, (np.arange(2),), u), table[:, -1])
+    assert np.all(R.sample(table, (np.arange(2),), np.zeros(2, dtype)) == table[:, 0])
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_top_uniform_draws_the_last_node_jax(x64, dtype):
+    import jax.numpy as jnp
+    nq = 129
+    table = np.sort(np.random.default_rng(8).normal(size=(2, nq)), -1).astype(dtype)
+    i, w = R.interp_index_jax(jnp.ones(2, dtype), nq)
+    assert int(i.max()) == nq - 2
+    got = R.sample_jax(jnp.asarray(table), (jnp.arange(2),), jnp.ones(2, dtype))
+    np.testing.assert_array_equal(np.asarray(got), table[:, -1])
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_jax_twins_under_jit_and_vmap(x64, dtype):
+    jax = x64
+    import jax.numpy as jnp
+    rng = np.random.default_rng(9)
+    n, K, nb, nq = 64, 2, 3, 17
+    table = jnp.asarray(np.sort(rng.normal(size=(K, nb, nq)), -1).astype(dtype))
+    chol = jnp.asarray(np.stack([R.copula(rng.normal(size=(50, K))) for _ in range(nb)]).astype(dtype))
+    b = jnp.asarray(rng.integers(0, nb, n))
+    normals = jnp.asarray(rng.standard_normal((n, K)).astype(dtype))
+    kk = jnp.arange(K)[:, None]
+
+    def draw(normals, b):
+        uc = R.copula_uniforms_jax(chol[b], normals)
+        return R.sample_jax(table, (kk, b[None]), uc)
+
+    eager = draw(normals, b)
+    tol = 1e-6 if dtype == np.float32 else 1e-12                  # fusion may contract multiply-adds
+    np.testing.assert_allclose(np.asarray(jax.jit(draw)(normals, b)), np.asarray(eager), atol=tol)
+    batched = jax.vmap(draw)(normals.reshape(4, n // 4, K), b.reshape(4, n // 4))
+    assert batched.dtype == dtype
+    np.testing.assert_allclose(np.asarray(batched).transpose(1, 0, 2).reshape(K, n), np.asarray(eager),
+                               atol=tol)
+    idx = jnp.asarray(rng.integers(0, 20, 30).astype(np.int32))
+    start, count, u = jnp.asarray([0, 10, 30]), jnp.asarray([10, 20, 0]), jnp.asarray(rng.random(n).astype(dtype))
+    pick = jax.jit(R.pool_pick_jax)(start[b], count[b], idx, u)
+    np.testing.assert_array_equal(np.asarray(pick), np.asarray(R.pool_pick_jax(start[b], count[b], idx, u)))
+
+
+def test_mix_pools_empty_lo_bin_and_no_bins():
+    lo = {"pool_res": np.zeros((2, 1)), "pool_idx": np.array([0, 1], np.int32), "pool_start": np.array([0, 2]),
+          "pool_count": np.array([2, 0])}
+    hi = {"pool_res": np.ones((3, 1)), "pool_idx": np.array([0, 1, 2], np.int32), "pool_start": np.array([0, 1]),
+          "pool_count": np.array([1, 2])}
+    out = R.mix_pools(lo, hi, 0.0, np.random.default_rng(0))
+    assert out["pool_start"].tolist() == [0, 3] and out["pool_count"].tolist() == [3, 2]
+    assert np.all(out["pool_idx"][3:] >= 2)                       # the empty lo bin takes hi's rows even at w = 0
+    empty = {"pool_res": np.zeros((0, 1)), "pool_idx": np.zeros(0, np.int32), "pool_start": np.zeros(0, np.int64),
+             "pool_count": np.zeros(0, np.int64)}
+    none = R.mix_pools(empty, empty, 0.5, np.random.default_rng(0))
+    assert none["pool_idx"].dtype == np.int32 and len(none["pool_idx"]) == 0
+
+
+def test_empty_inputs_are_refused():
+    with pytest.raises(ValueError, match="selection"):
+        R.widen([], 3)
+    with pytest.raises(ValueError, match="at least one value"):
+        R.icdf([])
+    with pytest.raises(ValueError, match="non-empty grid"):
+        R.at_knob({}, 1.0, None)

@@ -28,7 +28,8 @@ fallback level a table records, which `hepsimlib.library.domain.DomainCounter` c
 
 The draw functions have JAX twins: `node_jax`, `interp_index_jax`, `sample_jax`, `copula_uniforms_jax`,
 `pool_pick_jax`. They compute in the dtype of their inputs (float32 or float64) with int32 indices. For the same
-uniforms and normals they give the NumPy values to rounding. The random numbers themselves (a NumPy Generator or a
+uniforms and normals they give the NumPy values to rounding (a float32 pool pick can differ by one row at a
+k / count boundary). An empty pool's pick is a row of another bin: mask draws of bins with `pool_count == 0`. The random numbers themselves (a NumPy Generator or a
 JAX key and its streams) are the caller's.
 
 ## Continuous knobs
@@ -41,6 +42,11 @@ mixed. `interpolate(lo, hi, w, linear=..., same=..., maximum=..., drop=..., rows
 - replaces the pools by a fixed-seed resample of both pools of each bin, round(w n) rows from `hi` (`mix_pools`).
 
 `at_knob(grid, value, interpolate)` picks the two neighbouring tables of a grid. Outside the grid it refuses.
+
+Two limits of the mixture. Linear mixing of Cholesky factors is not a correlation matrix between strongly different
+correlations: the diagonal of L L^T falls below 1 and the copula normals narrow (rho = +0.8 against -0.8 at w = 0.5
+gives a second row (0, 0.6)), so mix nearby knob values. The pools are a resample even at w = 0 (some rows repeat), and
+a bin whose `lo` pool is empty takes `hi`'s rows at every w.
 
 ## What stays with the caller
 

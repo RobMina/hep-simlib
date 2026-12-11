@@ -26,7 +26,8 @@ import numpy as np
 
 NQ = 129                    # default number of inverse-CDF nodes
 POOL_SEED = 20261109        # default seed of the pool mixture of ``interpolate``
-TOP = 1.000001              # node indices are clipped to [0, nq - TOP] so that i + 1 is always a node
+TOP = 1.000001              # node indices are clipped to [0, nq - TOP] (in float32 that bound rounds to nq - 1,
+                            # so i is also capped at nq - 2: i + 1 is always a node)
 
 
 def qnodes(nq=NQ):
@@ -39,6 +40,8 @@ def icdf(v, nq=NQ):
     to the smallest and largest values outside them."""
     v = np.sort(np.asarray(v, float))
     m = len(v)
+    if m == 0:
+        raise ValueError("icdf needs at least one value")
     pp = (np.arange(m) + 0.5) / m
     return np.interp(qnodes(nq), pp, v)
 
@@ -68,6 +71,8 @@ def widen(selections, minimum):
     """Index of the first selection (boolean masks of growing width) with at least ``minimum`` entries; the last one
     when none has. The index is the fallback level a sparse bin records."""
     last = len(selections) - 1
+    if last < 0:
+        raise ValueError("widen needs at least one selection")
     return next(k for k, s in enumerate(selections) if np.sum(s) >= minimum or k == last)
 
 
@@ -79,9 +84,9 @@ def node(u, nq):
 
 
 def interp_index(u, nq):
-    """(i, w): the node below the probability u (int64) and the weight of the node above it."""
+    """(i, w): the node below the probability u (int64, at most nq - 2) and the weight of the node above it."""
     f = np.clip(node(u, nq), 0.0, nq - TOP)
-    i = f.astype(np.int64)
+    i = np.minimum(f.astype(np.int64), nq - 2)
     return i, f - i
 
 
@@ -102,7 +107,9 @@ def copula_uniforms(chol, normals):
 
 def pool_pick(start, count, idx, u):
     """Row of the pool drawn by each uniform u: the bin's pool is ``idx[start:start + count]`` (start, count already
-    gathered per draw); an empty pool gives its first slot, clamped to the last row of idx."""
+    gathered per draw); an empty pool gives its first slot, clamped to the last row of idx, which is a row of another
+    bin: mask draws of bins with count == 0. Integer picks follow the rounding of u * count in the dtype of u, so a
+    float32 pick can differ by one row from a float64 one at a k / count boundary."""
     j = start + np.minimum((u * count).astype(np.int64), np.maximum(count - 1, 0))
     return idx[np.minimum(j, len(idx) - 1)]
 
@@ -119,7 +126,7 @@ def interp_index_jax(u, nq):
     """:func:`interp_index` on device arrays: (i int32, w in the dtype of u)."""
     import jax.numpy as jnp
     f = jnp.clip(node_jax(u, nq), 0.0, nq - TOP)
-    i = f.astype(jnp.int32)
+    i = jnp.minimum(f.astype(jnp.int32), nq - 2)
     return i, f - i
 
 
@@ -154,13 +161,14 @@ def mix_pools(lo, hi, w, rng, *, rows=("pool_res",)):
     of hi, the rest of lo, n the two pools' sizes together, each pool cycled through a permutation when it is drawn
     more often than it has rows). lo and hi hold ``pool_idx`` (rows of the per-row arrays ``rows``, bin by bin) and
     ``pool_start``, ``pool_count`` (per bin, any shape). Returns the per-row arrays (lo's rows then hi's) and the
-    new pool_idx (int32), pool_start, pool_count."""
+    new pool_idx (int32), pool_start, pool_count. Even at w = 0 a bin's pool is a resample (n rows, so some of lo's
+    rows repeat), and a bin whose lo pool is empty takes hi's rows at every w."""
     na = len(lo[rows[0]])
     out = {k: np.concatenate([lo[k], hi[k]]) for k in rows}
     shape = np.shape(lo["pool_start"])
     ls, lc = np.reshape(lo["pool_start"], -1), np.reshape(lo["pool_count"], -1)
     hs, hc = np.reshape(hi["pool_start"], -1), np.reshape(hi["pool_count"], -1)
-    idx, start, count = [], np.zeros_like(ls), np.zeros_like(lc)
+    idx, start, count, total = [], np.zeros_like(ls), np.zeros_like(lc), 0
     for b in range(len(ls)):
         a = lo["pool_idx"][ls[b]:ls[b] + lc[b]]
         c = hi["pool_idx"][hs[b]:hs[b] + hc[b]] + na
@@ -170,9 +178,10 @@ def mix_pools(lo, hi, w, rng, *, rows=("pool_res",)):
         kb = n - ka
         pick = [x[rng.permutation(len(x))[np.arange(k) % len(x)]] for x, k in ((a, ka), (c, kb)) if k]
         ix = np.sort(np.concatenate(pick)) if pick else np.zeros(0, np.int64)
-        start[b], count[b] = sum(len(x) for x in idx), len(ix)
+        start[b], count[b] = total, len(ix)
+        total += len(ix)
         idx.append(ix)
-    out["pool_idx"] = np.concatenate(idx).astype(np.int32)
+    out["pool_idx"] = np.concatenate(idx).astype(np.int32) if idx else np.zeros(0, np.int32)
     out["pool_start"], out["pool_count"] = start.reshape(shape), count.reshape(shape)
     return out
 
@@ -182,7 +191,9 @@ def interpolate(lo, hi, w, *, linear, same=(), maximum=(), drop=(), rows=("pool_
     values of a continuous knob. ``linear`` keys are mixed linearly, (1 - w) lo + w hi, in float64 (a key missing
     from lo is skipped); ``same`` keys must be equal in both (the bins, the node grid); ``maximum`` keys take the
     elementwise maximum (a fallback level); ``drop`` keys are left out (a provenance hash that no longer applies);
-    every other key is lo's. When lo has pools (``rows[0]`` and the POOL_LAYOUT arrays), both must, and the pools
+    every other key is lo's. Mixing Cholesky factors linearly does not keep L L^T a correlation matrix: between
+    strongly different correlations its diagonal falls below 1 and the copula normals narrow (rho = +0.8 against
+    -0.8 at w = 0.5 gives a second row (0, 0.6)); use it between nearby knob values. When lo has pools (``rows[0]`` and the POOL_LAYOUT arrays), both must, and the pools
     become the mixture (:func:`mix_pools`, a fixed-seed resample)."""
     w = float(w)
     if not 0.0 <= w <= 1.0:
@@ -207,6 +218,8 @@ def interpolate(lo, hi, w, *, linear, same=(), maximum=(), drop=(), rows=("pool_
 def at_knob(grid, value, interpolate):
     """The response at a knob value from tables on a grid {knob value: table}: the grid table itself at a grid value,
     else ``interpolate(lo, hi, w)`` of the two neighbouring tables. Outside the grid's span: ValueError."""
+    if not grid:
+        raise ValueError("at_knob needs a non-empty grid")
     xs = sorted(float(x) for x in grid)
     v = float(value)
     if not xs[0] <= v <= xs[-1]:
