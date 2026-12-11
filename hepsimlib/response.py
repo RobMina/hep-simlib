@@ -193,8 +193,8 @@ def interpolate(lo, hi, w, *, linear, same=(), maximum=(), drop=(), rows=("pool_
     elementwise maximum (a fallback level); ``drop`` keys are left out (a provenance hash that no longer applies);
     every other key is lo's. Mixing Cholesky factors linearly does not keep L L^T a correlation matrix: between
     strongly different correlations its diagonal falls below 1 and the copula normals narrow (rho = +0.8 against
-    -0.8 at w = 0.5 gives a second row (0, 0.6)); use it between nearby knob values. When lo has pools (``rows[0]`` and the POOL_LAYOUT arrays), both must, and the pools
-    become the mixture (:func:`mix_pools`, a fixed-seed resample)."""
+    -0.8 at w = 0.5 gives a second row (0, 0.6)); use it between nearby knob values. When lo has pools (``rows[0]`` and
+    the POOL_LAYOUT arrays), both must, and the pools become the mixture (:func:`mix_pools`, a fixed-seed resample)."""
     w = float(w)
     if not 0.0 <= w <= 1.0:
         raise ValueError("w must be in [0, 1]")

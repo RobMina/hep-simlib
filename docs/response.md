@@ -29,8 +29,8 @@ fallback level a table records, which `hepsimlib.library.domain.DomainCounter` c
 The draw functions have JAX twins: `node_jax`, `interp_index_jax`, `sample_jax`, `copula_uniforms_jax`,
 `pool_pick_jax`. They compute in the dtype of their inputs (float32 or float64) with int32 indices. For the same
 uniforms and normals they give the NumPy values to rounding (a float32 pool pick can differ by one row at a
-k / count boundary). An empty pool's pick is a row of another bin: mask draws of bins with `pool_count == 0`. The random numbers themselves (a NumPy Generator or a
-JAX key and its streams) are the caller's.
+k / count boundary). An empty pool's pick is a row of another bin: mask draws of bins with `pool_count == 0`. The random
+numbers themselves (a NumPy Generator or a JAX key and its streams) are the caller's.
 
 ## Continuous knobs
 
