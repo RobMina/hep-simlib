@@ -76,6 +76,10 @@ def test_bare_volume_names_are_refused(neighboured):
     s["post_placement"][:] = np.where(s["postInside"], "Envelope", "world")
     with pytest.raises(ValueError, match="touchable paths"):
         partition.report(neighboured, make_links(neighboured), 2, face="+z")
+    s["pre_placement"][:] = np.where(s["preInside"], f"/{BIG + 2}:0/{BIG + 1}:0", "world")   # one path is not enough
+    s["post_placement"][:] = "asm/part:1"
+    with pytest.raises(ValueError, match="touchable paths"):
+        partition.report(neighboured, make_links(neighboured), 2, face="+z")
 
 
 def test_contains_hook(neighboured):

@@ -169,6 +169,7 @@ def compare_links(reference, candidate, *, names=LINKS):
         for field in sorted(a):
             av, bv = np.asarray(a[field]), np.asarray(b[field])
             require(av.shape == bv.shape, f"{name}.{field}: shape mismatch")
+            require(isinstance(oa, slice) or len(av) == len(oa), f"{name}.{field}: row count differs from the keys")
             av, bv = av[oa], bv[ob]
             if _strings(av) and _strings(bv):
                 av, bv = av.astype(str), bv.astype(str)

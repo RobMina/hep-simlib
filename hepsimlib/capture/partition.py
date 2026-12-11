@@ -43,7 +43,7 @@ def report(tables, links, expected_events, *, neighbour="NeighbourEnvelope", fac
         contains = placement_contains
         placements = np.concatenate([np.asarray(tables["steps"][f], dtype=object)
                                      for f in ("pre_placement", "post_placement")])
-        require(not len(placements) or any("/" in str(p) and ":" in str(p) for p in placements),
+        require(all(str(p).startswith("/") and ":" in str(p) for p in placements if str(p)),
                 "placements are not touchable paths (/<volume id>:<copy>/...); pass contains= for this recorder")
     e, s, v = (tables[name] for name in ("events", "steps", "volumes"))
     events = unique(e, EVENT, "event").assign(_event=np.arange(len(e["event"])))
