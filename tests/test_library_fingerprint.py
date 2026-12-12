@@ -330,3 +330,8 @@ def test_object_arrays_need_pandas_and_fail_closed_without_it():
             "    raise AssertionError('object array accepted without pandas')\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_reexported_from_hashing():
+    from hepsimlib.library import hashing
+    assert hashing.content_fingerprint is fingerprint and hashing.freeze_arrays is freeze_arrays
