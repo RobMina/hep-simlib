@@ -8,6 +8,7 @@ provenance, fidelity vocabulary), the component interaction banks (hepsimlib.com
 documentation were extracted from mu2e-fastsim-core (commit a058b04) and generalized to be experiment-neutral: the
 Mu2e-specific settings became the experiment profile (hepsimlib.profile). The capture audit, energy accounting and
 converter (hepsimlib.capture) were extracted from the same commit, without the checks specific to the Mu2e Geant4
-framework; the recorder (recorder/) was written for this package. That code carries the copyright above.
+framework; the recorder (recorder/) was written for this package. The donor-library helpers (hepsimlib.donors)
+were moved from the mu2e-fastsim calorimeter shower libraries (commit 95dd749). That code carries the copyright above.
 
 No experiment-internal inputs, conditions, data, libraries or physics results are part of this repository.
