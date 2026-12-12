@@ -21,7 +21,7 @@ scalar keys. The pattern rows of library row `r` are `offsets[r]:offsets[r + 1]`
   distance, ties to the first occupied cell; -1 when the group is empty. A device library tabulates it per group
   over the whole cell grid.
 - `cell_draw(order, start, count, u)`: `order[start + floor(u count)]`, no clamp (mask empty cells).
-- `key_pool(rows, key, query, k)`: within a cell with more than k rows, the k rows nearest the query in a scalar
+- `key_pool(rows, key, query, k)`: within a cell with at least k rows, the k rows nearest the query in a scalar
   key, ties by row, sorted by row; the caller draws among them with the same uniform.
 
 ## Nearest donors
