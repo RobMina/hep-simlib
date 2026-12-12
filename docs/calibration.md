@@ -49,6 +49,8 @@ for water Cherenkov detectors. They are reimplemented here, and no LUCiD code is
 ```python
 res = fit.gauss_newton(objective, theta0, *, fixed=None, scale=None, max_iter=100, tol=1e-10, damping=1e-3)
 res = fit.lbfgs(objective, theta0, *, fixed=None, scale=None, max_iter=500, history=10, gtol=1e-6)
+theta, result, at_bound = fit.lbfgsb(value_and_grad, theta0, free, scale, limits={k: (lo, hi)}, snap=(k,))  # SciPy
+theta, pinned = fit.newton_polish(value, grad, hessian, theta, free, limits={k: (lo, hi)}, steps=4)
 # objective: value(theta), value_and_grad(theta) -> (nll, grad [p]) and, for GN, terms(theta) -> GNTerms(nll, grad, info)
 # res: FitResult(theta, nll, grad, info, converged, iterations, rejected_steps, decrement, history, message)
 
@@ -60,6 +62,7 @@ J = fit.jacobian(fn, theta, method="fwd" | "rev" | "fd")              # jacfwd u
 # per-channel nuisances, profiled
 log_k = fit.profile_log_gain(channel, observed, expected, n_channels, family="poisson" | "gaussian", weights=None)
 o     = fit.profile_offset(channel, observed_t, expected_t, n_channels, weights=None)
+slope, intercepts, rms, slope_err = fit.profile_slope(channel, n_channels, x, y, weights=None)  # shared slope
 shift, centred = fit.gauge(values, weights=None)                       # sum-to-zero; shift goes to the global term
 
 problem = fit.ChannelProblem(channel, n_channels, model, charge=fit.Observed(q, family="poisson"),
@@ -71,6 +74,8 @@ res = fit.fit_channels(problem, theta0, *, method="gn" | "lbfgs", profile="close
 # res: theta, log_gain [C], offset [C], their errors, cov_theta, gauge_shift, gauge_nll_change
 
 cov = fit.covariance(info, fixed=None)                                 # inverse of the free block, NaN if singular
+T = fit.mean_gauge_matrix(n_global, n_channels, n_kinds=2)            # report channel terms as mean + centred
+cov_reported = fit.transform(cov, T)
 cov, nu_err = fit.channel_crb(problem, theta, nu, gauge=...)          # theta covariance, nuisances marginalised
 ```
 
@@ -81,6 +86,11 @@ cov, nu_err = fit.channel_crb(problem, theta, nu, gauge=...)          # theta co
 - **L-BFGS** uses two-loop recursion with a backtracking line search, rolls back a non-finite trial, and skips
   curvature pairs with `s.y <= 0`. It is for objectives whose information matrix is not available, such as the
   censored likelihood.
+- **Box limits.** `lbfgsb` runs SciPy's L-BFGS-B on the free parameters in scaled coordinates, with the boxes in
+  those coordinates, and snaps a parameter of `snap` to its edge when it ends within `snap_tol` scales of it with the
+  gradient pushing out (`at_bound`: hold it, it has no curvature error). `newton_polish` then takes active-set
+  Newton steps with an exact Hessian while the NLL does not increase; a parameter whose step would leave its box is
+  set to the edge and held (`pinned`).
 - **Hygiene, common to both.** `fixed` freezes parameters at their start values, bit for bit. `scale` is the
   per-parameter preconditioning: the driver works in `u = (theta - theta0) / scale`, with
   `scale="auto"` = `diag(H0)^(-1/2)`. A non-finite value or gradient is never accepted. The history records every

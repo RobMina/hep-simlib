@@ -5,6 +5,7 @@ nuisance parameters, the covariance of the parameters of interest is the inverse
 nuisance block: the nuisances are marginalised, not fixed. :func:`covariance` inverts the free block of a dense
 information matrix; :func:`marginal_covariance` does the Schur step for a dense nuisance block. The per-channel
 (block-diagonal) case, which scales to many channels, is in :mod:`hepsimlib.fit.channels`.
+:func:`mean_gauge_matrix` reports channel terms as a mean plus zero-mean terms.
 """
 import numpy as np
 
@@ -59,3 +60,20 @@ def transform(cov, T):
     """Covariance of ``T theta``: ``T cov T^T`` (a gauge or a change of reported parameters)."""
     T = np.asarray(T, np.float64)
     return T @ np.asarray(cov, np.float64) @ T.T
+
+
+def mean_gauge_matrix(n_global, n_channels, n_kinds=2):
+    """Linear map from ``(globals, terms of kind 1 per channel, ..., kind n_kinds per channel)`` to the reported
+    ``(globals, mean_1, centred terms_1, ..., mean_k, centred terms_k)``: each kind of channel term (log gains, time
+    offsets) is reported as its mean plus zero-mean channel terms. Shape ``(P + n_kinds, P)``,
+    ``P = n_global + n_kinds * n_channels``; use with :func:`transform`.
+    """
+    P = n_global + n_kinds * n_channels
+    T = np.zeros((P + n_kinds, P))
+    T[:n_global, :n_global] = np.eye(n_global)
+    mean = np.full(n_channels, 1 / n_channels)
+    for k in range(n_kinds):
+        r, c = n_global + k * (n_channels + 1), n_global + k * n_channels
+        T[r, c:c + n_channels] = mean
+        T[r + 1:r + 1 + n_channels, c:c + n_channels] = np.eye(n_channels) - mean
+    return T

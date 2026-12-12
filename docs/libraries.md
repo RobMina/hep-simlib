@@ -19,6 +19,7 @@ The core is NumPy and the standard library only; the JAX helpers import JAX when
 | `registry` | shipped names, registry JSON, release assets and the download cache |
 | `dtypes` | the float32/float64 compute policy and device copies |
 | `fidelity` | status levels, metrics, criteria, validation records and the performance entry |
+| `inputs` | checksum-pinned input manifests: inventory, check and an opt-in, atomic local or HTTPS fetch (section 4) |
 
 `python3 -m hepsimlib.library check|describe|hash FILE` runs the load checks, prints the manifest, or prints the
 file sha256 and the content hash.
@@ -146,6 +147,24 @@ carries its gaps openly and never invents provenance.
   checked on every resolution, cached or not; a mismatch is refused. Cache: the package's own variable, else the
   profile's (section 7). Release assets of new libraries go under the tag `lib-<name>-v<version>`
   (`registry.release_url`, with the profile's URL template).
+
+### Input manifests
+
+The input files a release runs on (samples, geometry and conditions files, tables in external containers) are
+pinned by an input manifest (`library.inputs`): `{"schema_version": 1, "release": ..., "files": [...]}`, one row per
+file with a relative POSIX `path`, `size_bytes`, `sha256`, and non-empty `provenance` and `redistribution` texts.
+The root is always given by the caller, never defaulted.
+
+- `inventory(spec)` hashes explicit source files into a manifest (refused if a file changes while it is hashed);
+  `check(manifest, root)` reports each file as `ok`, `missing`, `size-mismatch`, `hash-mismatch` or `unreadable`.
+- `fetch(manifest, root, source_dir=... | base_url=..., execute=False)` is a dry run unless `execute`. It fetches
+  only missing files of rows whose `redistribution` is `approved`, from exactly one local directory or HTTPS base
+  URL (no credentials, query or fragment; redirects off HTTPS refused). Each file is streamed to a temporary file
+  beside its destination, its size and sha256 are checked, and only then is it hard-linked into place. A present
+  file that does not match is reported and never overwritten; paths that escape the root (`..`, absolute paths,
+  symbolic links) are refused.
+- `python3 -m hepsimlib.library.inputs inventory|check-inputs|fetch-inputs` prints JSON and exits 0 when every file
+  is ok or fetched, 1 otherwise, 2 on an error.
 
 ### Pinning in run configurations
 

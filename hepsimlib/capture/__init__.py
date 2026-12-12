@@ -7,6 +7,7 @@
     compare     reference-versus-candidate diagnostics (observables, compare, compare_exact, compare_links)
     partition   neighbour-partition check of a component beside an unrecorded touching neighbour (report)
     inventory   geometry inventory and primary traversal diagnostics (inventory, volume_names, report)
+    ancestry    particle genealogy in any track table: parent rows, top ancestors, the root's children
 
 Needs the optional dependencies of the ``capture`` extra (pandas; uproot and awkward to read files).
 

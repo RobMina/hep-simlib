@@ -7,6 +7,8 @@
                 matched by hash)
     pytest_plugin  pytest hooks for JAX suites: compilation caches released per module, slow / weekly tiers,
                 per-change parameter subsets (import it explicitly; it needs pytest)
+    select      the test files a change can affect, from git and the static import graph (imported on use;
+                ``python -m hepsimlib.testing.select``; standard library and git)
 
 NumPy only; JAX is imported when the reference gradient is ``jax.grad`` / ``jax.jacfwd``. pytest is not needed:
 the ``assert_*`` helpers raise AssertionError with a readable table.
