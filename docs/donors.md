@@ -33,7 +33,7 @@ scalar keys. The pattern rows of library row `r` are `offsets[r]:offsets[r + 1]`
 
 The metric is the caller's (for example an entry-point distance that counts a lattice symmetry). The device twin
 `nearest_in_window_jax` searches only the rows of the query's group within `max_distance` in key, which is exact when
-the metric is at least the squared key difference.
+the metric is at least the squared key difference; `window_table` builds its sorted rows, group starts and window.
 
 ## Gathers
 

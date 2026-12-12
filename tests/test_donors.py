@@ -216,21 +216,6 @@ def test_nearest_by_group_against_brute_force(k):
         assert donors[i] == r and far[i] == (d2 > max_distance ** 2)
 
 
-def _window_tables(lib_group, key, max_distance):
-    """Rows sorted by (group, key, row) with per-group start and count, as a device library packs them."""
-    codes, group = np.unique(lib_group, axis=0, return_inverse=True)
-    group = group.reshape(-1)
-    order = np.lexsort((np.arange(len(key)), key, group))
-    count = np.bincount(group, minlength=len(codes)).astype(np.int64)
-    start = np.r_[0, np.cumsum(count[:-1])].astype(np.int64)
-    ks = key[order]
-    window = 1
-    for s0, c0 in zip(start[count > 0], count[count > 0]):
-        kg = ks[s0:s0 + c0]
-        window = max(window, int(np.max(np.searchsorted(kg, kg + 2 * max_distance, side="right") - np.arange(c0))))
-    return codes, order, start, count, ks, window
-
-
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("k,argmin", ((1, True), (1, False), (3, False)))
 def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
@@ -241,7 +226,8 @@ def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
     lib, q = _points(rng, len(lib_group), dtype), _points(rng, len(q_group), dtype)
     u = rng.random(len(q))
     max_distance = 4.0
-    codes, order, start, count, ks, window = _window_tables(lib_group, lib[:, 0], max_distance)
+    codes, group = np.unique(lib_group, axis=0, return_inverse=True)
+    order, start, count, ks, window = D.window_table(group.reshape(-1), lib[:, 0], len(codes), max_distance)
     slot = np.array([next((j for j, c in enumerate(codes) if np.array_equal(c, g)), -1) for g in q_group])
     st = np.where(slot >= 0, start[np.maximum(slot, 0)], 0)
     ct = np.where(slot >= 0, count[np.maximum(slot, 0)], 0)
@@ -262,6 +248,17 @@ def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
     np.testing.assert_array_equal(far, host_far)
     np.testing.assert_array_equal(row[~far], host[~far])
     assert np.all(far[slot < 0])
+
+
+def test_window_table_layout():
+    group = np.array([2, 0, 2, 2, 0, 2])
+    key = np.array([5.0, 1.0, 1.0, 5.0, 9.0, 2.0])
+    order, start, count, ks, window = D.window_table(group, key, 4, 1.0)
+    np.testing.assert_array_equal(order, [1, 4, 2, 5, 0, 3])                 # (group, key, row)
+    np.testing.assert_array_equal(start, [0, 2, 2, 6])
+    np.testing.assert_array_equal(count, [2, 0, 4, 0])
+    np.testing.assert_array_equal(ks, key[order])
+    assert window == 2                                                     # keys (1, 2) and (5, 5) within 2
 
 
 # ---- pattern gathers --------------------------------------------------------------------------------------------

@@ -6,11 +6,11 @@ group when its own is empty, draws a donor row and gathers that donor's pattern 
 simulation's calorimeter shower libraries (whole-shower binned draws and nearest-donor selection).
 
 Host side (NumPy): ``cell_index`` (closed upper edge), ``occupied_cells``, ``nearest_cell``, ``cell_draw``,
-``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``gather_rows`` and ``frame``. Device side (JAX, imported
-inside each function): ``cell_index_jax``, ``cell_draw_jax``, ``segment_searchsorted_jax``, ``key_pool_jax``,
-``nearest_in_window_jax`` and ``gather_rows_jax``; with the same float64 uniforms they draw the same donors as the
-host. Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What the groups, cells,
-keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller.
+``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``gather_rows`` and ``frame``. Device side
+(JAX, imported inside each function): ``cell_index_jax``, ``cell_draw_jax``, ``segment_searchsorted_jax``,
+``key_pool_jax``, ``nearest_in_window_jax`` and ``gather_rows_jax``; with the same float64 uniforms they draw the same
+donors as the host. Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What
+the groups, cells, keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller.
 """
 from __future__ import annotations
 
@@ -146,6 +146,23 @@ def nearest_by_group(query_group, library_group, metric, k, uniform, max_distanc
     return donors, far
 
 
+def window_table(group, key, n_groups, max_distance):
+    """Host table of :func:`nearest_in_window_jax`: library rows sorted by (group, key, row) (``group`` an integer
+    code in [0, n_groups) per row), per-group start and count (int64), the sorted keys and the window width, the
+    most rows of one group within 2 ``max_distance`` in key (at least 1). Returns (order, start, count, sorted key,
+    window)."""
+    rows = np.arange(len(key))
+    order = np.lexsort((rows, key, group))
+    count = np.bincount(group, minlength=n_groups).astype(np.int64)
+    start = np.r_[0, np.cumsum(count[:-1])].astype(np.int64)
+    ks = key[order]
+    window = 1
+    for s0, c0 in zip(start[count > 0], count[count > 0]):
+        kg = ks[s0:s0 + c0]
+        window = max(window, int(np.max(np.searchsorted(kg, kg + 2 * max_distance, side="right") - np.arange(c0))))
+    return order, start, count, ks, window
+
+
 # ---- patterns (NumPy) -------------------------------------------------------------------------------------------
 
 def gather_rows(offsets, donors):
@@ -247,7 +264,8 @@ def nearest_in_window_jax(sorted_key, sorted_rows, start, count, query, max_dist
                           uniform, *, k=1, argmin=True):
     """Device nearest donor: (row, far) per query among the rows of its group within ``max_distance`` in key.
 
-    A group's rows sorted by (key, row) are ``sorted_rows[start:start + count]`` with keys ``sorted_key`` (pass
+    A group's rows sorted by (key, row) are ``sorted_rows[start:start + count]`` with keys ``sorted_key``
+    (:func:`window_table`; pass
     count 0 for queries without a group). The search covers the first ``window`` rows with key in [query -
     max_distance, query + max_distance] (``window``: the most rows of a group within 2 max_distance in key); every
     donor within max_distance is there when the metric is at least the key difference. ``metric(ci)`` returns the
