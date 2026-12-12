@@ -13,6 +13,7 @@ library can be checked, cited, distributed and compared the same way, whatever e
 | `hepsimlib.library.manifest` | the manifest: what a library answers, its axes and outputs, source samples, generator, release, seeds, geometry, train/held-out split, dtype and RNG conventions, domain, validation status; unknown provenance is `null` with a reason, never invented |
 | `hepsimlib.library.store` | `.npz` files with an embedded or sidecar manifest; `load()` checks the schema, the declared arrays, the content hash and the axes, and lists every problem at once |
 | `hepsimlib.library.hashing` | one definition each of the file sha256, the array content hash and the short configuration digest |
+| `hepsimlib.library.fingerprint` | an order-sensitive content fingerprint of an in-memory setup (containers, dataclasses, NumPy, pandas, JAX arrays by identity) and read-only freezing of its buffers; unknown types fail closed |
 | `hepsimlib.library.axes`, `domain` | keys with units, frames and out-of-domain policies (`refuse`, `clip`, `nan`, never extrapolation); refusal before any random draw; counted clips and fallbacks; coverage |
 | `hepsimlib.library.registry` | shipped names, registry JSON, release assets and a download cache, sha256-checked on every resolution |
 | `hepsimlib.library.dtypes` | float32 and float64 for every library, device copies for JAX |

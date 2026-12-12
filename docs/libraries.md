@@ -12,6 +12,7 @@ The core is NumPy and the standard library only; the JAX helpers import JAX when
 | Module | What it holds |
 |---|---|
 | `hashing` | canonical JSON, file sha256, array content hash, short digests |
+| `fingerprint` | content fingerprint and read-only freezing of an in-memory setup |
 | `axes` | `Axis` (key, unit, frame, edges, out-of-domain policy), `Grid` (row-major cells), NumPy and JAX bin lookup |
 | `domain` | `OutOfDomain` (loud refusal) and `DomainCounter` (declared clips and fallbacks, counted) |
 | `manifest` | the manifest schema and its checks |
@@ -132,6 +133,11 @@ carries its gaps openly and never invents provenance.
     bit for bit, whatever their compression or container.
   - `digest`: sha256 of the canonical JSON (`sort_keys`, no spaces, NaN refused), cut to 16 hex digits. This is the
     short identifier of what a library was built from.
+  - `fingerprint.content_fingerprint`: not a file or library hash but an audit of a setup held in memory (geometry,
+    tables, caches): an order-sensitive sha256 over nested containers, dataclasses, NumPy, pandas and JAX arrays (the
+    last by identity and placement, never copied to the host). Fingerprint a setup before and after a run to prove it
+    did not change; `freeze_arrays` marks its NumPy buffers read-only. A fingerprint of a value with JAX arrays is only
+    valid in its process.
 - **Load checks** (`store.load`): a manifest is present and passes the schema; the arrays are exactly the declared
   ones, with the declared dtypes and shapes; the content hash matches; the stored axis edges agree with the
   manifest; every field of `expect` (name, version, a pinned content hash, the legacy schema) matches. Every problem
