@@ -88,3 +88,16 @@ def test_segment_cells_drop_unkept_steps_and_run_under_jit(x64):
         for a, b in zip(eager, jitted):
             np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
         assert int(jitted[5]) == 1                                # three cells, two slots
+
+
+def test_segment_cells_refuse_32_bit_jax():
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    previous = jax.config.read("jax_enable_x64")
+    jax.config.update("jax_enable_x64", False)
+    try:
+        z = jnp.zeros(3)
+        with pytest.raises(RuntimeError, match="jax_enable_x64"):
+            C.segment_cells_jax(z.astype(jnp.int32), z.astype(jnp.int32), z, z, z > -1, 4, 2)
+    finally:
+        jax.config.update("jax_enable_x64", previous)

@@ -26,6 +26,8 @@ def segment_cells_jax(event, channel, energy, time, keep, n_channels, n_cells, c
     sums run over the sorted segments."""
     import jax
     import jax.numpy as jnp
+    if not jax.config.read("jax_enable_x64"):
+        raise RuntimeError("segment_cells_jax needs 64-bit types (jax_enable_x64) for its int64 cell keys")
     big = jnp.iinfo(jnp.int64).max
     k = jnp.where(keep, event.astype(jnp.int64) * n_channels + channel.astype(jnp.int64), big)
     t = time.astype(jnp.float64)

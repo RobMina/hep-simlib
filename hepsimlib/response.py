@@ -118,10 +118,14 @@ def pool_bins(key, edges, pool_max, *, seed=1, borrow=True):
 def binned_fraction(flags, x, edges, *, mask=None, reference=1.0, cap=1.0):
     """Fraction of the flagged rows per bin of x, over ``reference``, at most ``cap`` (None: no cap): (fraction
     float64, counts int64). Bins are [edges[k], edges[k + 1]); rows outside the edges or outside ``mask`` are not
-    counted. An empty bin takes the value of the nearest filled bin (:func:`nearest_filled`). ValueError when every
-    bin is empty. Example: a survival curve, the hit fraction per bin of a time over the hit fraction well inside."""
+    counted. An empty bin takes the value of the nearest filled bin (:func:`nearest_filled`). A NaN fraction (a
+    reference of 0 or NaN) becomes ``cap`` (Python ``min``); with ``cap=None`` such a bin counts as empty and takes its
+    neighbour's value. ValueError when every bin is empty or the mask does not match the flags. Example: a survival
+    curve, the hit fraction per bin of a time over the hit fraction well inside."""
     flags, edges = np.asarray(flags, bool), np.asarray(edges)
     m0 = np.ones(flags.shape, bool) if mask is None else np.asarray(mask, bool)
+    if m0.shape != flags.shape:
+        raise ValueError("binned_fraction: mask and flags differ in shape")
     nb = len(edges) - 1
     xb = np.searchsorted(edges, x, side="right") - 1
     frac = np.full(nb, np.nan)
@@ -169,8 +173,9 @@ def copula_uniforms(chol, normals):
 def pool_pick(start, count, idx, u):
     """Row of the pool drawn by each uniform u: the bin's pool is ``idx[start:start + count]`` (start, count already
     gathered per draw); an empty pool gives its first slot, clamped to the last row of idx, which is a row of another
-    bin: mask draws of bins with count == 0. Integer picks follow the rounding of u * count in the dtype of u, so a
-    float32 pick can differ by one row from a float64 one at a k / count boundary. ``idx=None``: the pooled rows are
+    bin: mask draws of bins with count == 0. Integer picks follow the rounding of u * count, here in float64 when
+    count is an integer array (in the dtype of u on the device), so a float32 device pick can differ by one row from
+    a float64 one at a k / count boundary. ``idx=None``: the pooled rows are
     stored bin by bin themselves (:func:`pool_bins` rows applied to the per-row arrays); the slot ``start + pick`` is
     returned, not clamped (an empty pool's slot ``start`` may be past the last row)."""
     j = start + np.minimum((u * count).astype(np.int64), np.maximum(count - 1, 0))
@@ -210,7 +215,8 @@ def copula_uniforms_jax(chol, normals):
 
 
 def pool_pick_jax(start, count, idx, u):
-    """:func:`pool_pick` on device arrays (int32 picks; ``idx=None`` returns the slot as there)."""
+    """:func:`pool_pick` on device arrays: the pick within the pool is int32, the slot takes the dtype of ``start``;
+    ``idx=None`` returns the slot as there."""
     import jax.numpy as jnp
     j = start + jnp.minimum((u * count).astype(jnp.int32), jnp.maximum(count - 1, 0))
     if idx is None:

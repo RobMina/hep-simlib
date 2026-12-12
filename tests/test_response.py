@@ -357,3 +357,8 @@ def test_pool_pick_slot_without_idx_jax(x64, dtype):
     cnt = jnp.asarray(count)[b]                                   # the plain pick of a table without empty pools
     plain = jnp.asarray(start)[b] + jnp.minimum((jnp.asarray(u) * cnt).astype(jnp.int32), cnt - 1)
     np.testing.assert_array_equal(np.asarray(slot), np.asarray(plain))
+
+
+def test_binned_fraction_refuses_a_mask_of_another_shape():
+    with pytest.raises(ValueError, match="shape"):
+        R.binned_fraction(np.ones(4, bool), np.arange(4.), [0., 2., 4.], mask=np.ones(3, bool))
