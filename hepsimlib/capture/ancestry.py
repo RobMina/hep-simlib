@@ -11,7 +11,8 @@ in the table (0 or -1 for a primary, or a particle that was not kept) makes the 
                                                     child, and for a root)
 
 The walks repeat one parent lookup over all rows, bounded by ``max_depth`` (the deepest chain; a cycle never ends,
-so it stops there). Needs pandas (the ``capture`` extra) for the lookup; the walks are NumPy.
+so it stops there). Needs pandas (the ``capture`` extra) for the lookup; the walks themselves are NumPy
+operations.
 """
 import numpy as np
 import pandas as pd

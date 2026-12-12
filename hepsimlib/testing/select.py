@@ -18,7 +18,8 @@ about registration or plugins.
 ``--run`` runs the selection with pytest in the repository root (PYTHONPATH as the caller set it). ``--isolate``
 runs one pytest process per test file, which bounds peak memory to the heaviest file instead of the whole suite.
 
-Standard library only; needs ``git`` on the PATH. An experiment package keeps its own command by wrapping
+Standard library only (``python -m`` also loads the ``hepsimlib.testing`` package, which imports NumPy); needs
+``git`` on the PATH. An experiment package keeps its own command by wrapping
 :func:`main` with its ``prog`` and description.
 """
 import argparse

@@ -147,3 +147,61 @@ def test_fetch_cli_dry_run_then_execute(tmp_path, capsys):
 def test_malformed_json_object(value):
     with pytest.raises(ValueError):
         inputs.validate(value)
+
+
+class FakeResponse:
+    """What urlopen returns: read in blocks, the final URL after redirects, a context manager."""
+
+    def __init__(self, data, url):
+        self.data, self.url, self.pos = data, url, 0
+
+    def read(self, n):
+        block = self.data[self.pos:self.pos + n]
+        self.pos += len(block)
+        return block
+
+    def geturl(self):
+        return self.url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _https(monkeypatch, data, final=None):
+    asked = []
+
+    def fake(url, timeout):
+        asked.append(url)
+        return FakeResponse(data, final or url)
+    monkeypatch.setattr(inputs, "urlopen", fake)
+    return asked
+
+
+def _leftovers(dest):
+    return sorted(p.name for p in dest.rglob(".input-*"))
+
+
+def test_https_fetch_quotes_the_path_and_links_the_file(tmp_path, monkeypatch):
+    row = record(path="nested/a b.bin")
+    asked = _https(monkeypatch, b"abc")
+    dest = tmp_path / "dest"
+    assert inputs.fetch(obj(row), dest, base_url="https://example.org/inputs/", execute=True)[0]["status"] == "fetched"
+    assert asked == ["https://example.org/inputs/nested/a%20b.bin"]
+    assert (dest / "nested/a b.bin").read_bytes() == b"abc" and _leftovers(dest) == []
+
+
+@pytest.mark.parametrize("data, final, match", [
+    (b"abc", "http://example.org/inputs/nested/input.bin", "non-HTTPS redirect"),
+    (b"abcd", None, "oversize"),
+    (b"abd", None, "checksum/size mismatch"),
+    (b"ab", None, "checksum/size mismatch"),
+])
+def test_https_fetch_refusals_leave_nothing_behind(tmp_path, monkeypatch, data, final, match):
+    _https(monkeypatch, data, final)
+    dest = tmp_path / "dest"
+    with pytest.raises(ValueError, match=match):
+        inputs.fetch(obj(), dest, base_url="https://example.org/inputs", execute=True)
+    assert not (dest / "nested/input.bin").exists() and _leftovers(dest) == []
