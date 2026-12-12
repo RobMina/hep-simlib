@@ -301,6 +301,27 @@ def test_workers_do_not_change_the_digest(workers):
     assert fingerprint(value, workers=workers) == fingerprint(value, workers=4)
 
 
+def _golden():
+    """Built-in, NumPy and pandas types only, so the digest does not depend on where a type is defined."""
+    return {"a": np.arange(6, dtype=np.float64).reshape(2, 3), "b": [1, 2.5, "x", None, True, b"y", 1 + 2j],
+            "c": (np.int32(3), np.str_("y"), np.float32(0.5)),
+            "d": pd.DataFrame({"w": np.arange(3.0), "n": pd.Series(["p", "q", "r"], dtype=object)}),
+            "e": np.array(["EX", "T1", None], dtype=object), "f": np.asfortranarray(np.arange(12).reshape(3, 4)),
+            "g": pd.Series(np.arange(4), index=pd.MultiIndex.from_product([["a", "b"], [1, 2]], names=["k", "r"]),
+                           name="w"),
+            "h": pd.Series(["EX", None], dtype=pd.StringDtype(storage="python")), "i": np.empty((0, 2))}
+
+
+GOLDEN_DIGEST = "011f2f114624050690c9f2466efe147bec30d23b1907dec3662cd01a2f909163"
+
+
+@needs_pandas
+@pytest.mark.parametrize("workers", [1, 4])
+def test_golden_digest_is_stable(workers):
+    """Stored keys are content fingerprints: this value is the digest the moved code gave before the move."""
+    assert fingerprint(_golden(), workers=workers) == GOLDEN_DIGEST
+
+
 @pytest.mark.parametrize("workers", [0, 33, 2.0, None])
 def test_workers_are_checked(workers):
     with pytest.raises(ValueError, match="workers"):
