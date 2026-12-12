@@ -17,12 +17,13 @@ library can be checked, cited, distributed and compared the same way, whatever e
 | `hepsimlib.library.registry` | shipped names, registry JSON, release assets and a download cache, sha256-checked on every resolution |
 | `hepsimlib.library.dtypes` | float32 and float64 for every library, device copies for JAX |
 | `hepsimlib.library.provenance` | the libraries a run actually loaded, pinned or not, for its outputs' provenance |
+| `hepsimlib.library.inputs` | checksum-pinned input manifests (relative paths under an explicit root, size, sha256, provenance, redistribution): inventory, check, and an opt-in fetch from a local directory or an HTTPS base URL that refuses overwrites, path escapes, redirects off HTTPS and unapproved files, and links a file into place only after its size and sha256 match |
 | `hepsimlib.library.fidelity` | one validation vocabulary: status levels from *bit-identical* to *not validated*, paired ratios and shapes, shape tests against a stock-vs-stock null, criteria declared and hashed before the held-out read, the bench performance entry |
 | `hepsimlib.component` | component interaction banks: whole Geant4 trials of one finite component (particle tree, deposit steps, first-boundary exits, null outcomes included) replayed exactly in any rigid placement, with a field-free vacuum handoff between placements |
-| `hepsimlib.capture` | recorder output to banks: the strict capture audit, the per-step and per-event energy accounting, the converter, and capture diagnostics (compare, partition, inventory) (extra `capture`: pandas, uproot, awkward) |
+| `hepsimlib.capture` | recorder output to banks: the strict capture audit, the per-step and per-event energy accounting, the converter, and capture diagnostics (compare, partition, inventory), and particle genealogy over any track table (`capture.ancestry`: parent rows, top ancestors, the root's children) (extra `capture`: pandas, uproot, awkward) |
 | `recorder/` | `hepsimlib-recorder`, a standalone Geant4 application that records complete trials of any GDML component (a box envelope) in any placement, and an Apptainer definition with Geant4 11.3.2 |
 | `hepsimlib.fit` | calibration fits: damped Gauss-Newton (Fisher scoring) and L-BFGS with fixed parameters, non-finite rollback and scale preconditioning; per-channel gains and time offsets profiled in closed form, Schur elimination of the channel blocks, sum-to-zero gauge, Cramér-Rao errors with the nuisances marginalised; `jax.jacfwd` Jacobians at the highest matmul precision, or finite differences without JAX |
-| `hepsimlib.testing` | test tooling for differentiable paths and fits: central finite-difference gradient and Jacobian checks with dtype-aware tolerances, 1D gradient sweeps, multi-seed closures with pulls, model-mismatch closures, and the zero expected score at the truth |
+| `hepsimlib.testing` | test tooling for differentiable paths and fits: central finite-difference gradient and Jacobian checks with dtype-aware tolerances, 1D gradient sweeps, multi-seed closures with pulls, model-mismatch closures, and the zero expected score at the truth; `testing.select` picks the test files a change can affect from git and the static import graph, across sibling repositories, and runs them one process per file |
 | `hepsimlib.likelihood` | likelihood templates for fits that stop before digitization: detection as a Poisson probability at a threshold, the censored seen/silent crossing likelihood with fitted widths and walk, order-statistic (k-th arrival) timing with any delay distribution; NumPy + SciPy (extra `likelihood`) or JAX |
 | `hepsimlib.expected` | the expected response of table libraries: energy-deposit steps to expected photoelectrons and arrival-time distributions per channel, deterministic, multilinear between cell centres (position gradients for alignment), NumPy float64 or JAX float32/float64 |
 | `hepsimlib.response` | binned conditional response: tail-dense inverse CDFs, a Gaussian copula of normal scores, empirical per-bin pools, fallback widening, and tables mixed along a continuous knob; NumPy draws with JAX float32/float64 twins |
@@ -50,6 +51,8 @@ print(lib.provenance())
 python3 -m hepsimlib.library check FILE [--name NAME] [--version N] [--content-hash HEX]
 python3 -m hepsimlib.library describe FILE
 python3 -m hepsimlib.library hash FILE
+python3 -m hepsimlib.library.inputs check-inputs --manifest MANIFEST.json --root ROOT
+python3 -m hepsimlib.testing.select --why [--also ../sibling-repo] [--run --isolate]
 ```
 
 ## Status

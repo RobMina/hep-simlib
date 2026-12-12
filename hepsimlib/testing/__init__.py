@@ -3,6 +3,8 @@
     gradcheck   central finite-difference checks of gradients and Jacobians (autodiff or hand-written), dtype-aware
                 steps and tolerances, 1D sweeps
     closure     multi-seed closure with pulls, model-mismatch closures, and the zero expected score at the truth
+    select      the test files a change can affect, from git and the static import graph (imported on use;
+                ``python -m hepsimlib.testing.select``; standard library and git)
 
 NumPy only; JAX is imported when the reference gradient is ``jax.grad`` / ``jax.jacfwd``. pytest is not needed:
 the ``assert_*`` helpers raise AssertionError with a readable table.
