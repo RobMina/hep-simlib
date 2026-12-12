@@ -14,7 +14,11 @@ import pytest
 from hepsimlib.library.fingerprint import content_fingerprint as fingerprint
 from hepsimlib.library.fingerprint import freeze_arrays
 
-pd = pytest.importorskip("pandas")
+try:
+    import pandas as pd
+except ImportError:   # the NumPy-only tests still run
+    pd = None
+needs_pandas = pytest.mark.skipif(pd is None, reason="needs pandas (extra capture)")
 
 
 @dataclass
@@ -43,6 +47,7 @@ def payload():
             "slots": Slotted(np.ones(2))}
 
 
+@needs_pandas
 def test_independent_host_payloads_freezing_and_index_caches():
     a, b = payload(), payload()
     before = fingerprint(a)
@@ -64,6 +69,7 @@ def test_independent_host_payloads_freezing_and_index_caches():
         a["geom"].center[0, 0] = -1
 
 
+@needs_pandas
 @pytest.mark.parametrize("mutate", [
     lambda x: x.update(extra=1),
     lambda x: x["tables"].append(None),
@@ -93,6 +99,7 @@ def test_dictionary_order_tuple_keys_and_subclass_attributes():
     assert not counts.extra.flags.writeable
 
 
+@needs_pandas
 @pytest.mark.parametrize("mutate", [
     lambda df: df.iloc.__setitem__((0, 0), 99),
     lambda df: df.__setitem__("a", np.array([7, 8], dtype=np.int64)),
@@ -109,6 +116,7 @@ def test_dataframe_values_replacement_index_dtype_order(mutate):
     assert fingerprint(df) != before
 
 
+@needs_pandas
 def test_frozen_dataframe_replacement_detected_and_backing_array_readonly():
     df = pd.DataFrame({"a": [1, 2], "b": [3, 4]})
     before = fingerprint(df)
@@ -120,6 +128,7 @@ def test_frozen_dataframe_replacement_detected_and_backing_array_readonly():
     assert fingerprint(equal) == fingerprint(df)
 
 
+@needs_pandas
 def test_series_and_multiindex_public_state_only():
     index = pd.MultiIndex.from_product([["a", "b"], [1, 2]], names=["group", "row"])
     series = pd.Series(np.arange(4), index=index, name="weights")
@@ -133,6 +142,7 @@ def test_series_and_multiindex_public_state_only():
     assert fingerprint(changed) != before
 
 
+@needs_pandas
 @pytest.mark.parametrize("array", [
     np.arange(12).reshape(3, 4), np.arange(20)[::3],
     np.asfortranarray(np.arange(12).reshape(3, 4)), np.array(2.5),
@@ -163,6 +173,7 @@ def test_contiguous_hash_does_not_request_array_copy(monkeypatch):
     assert fingerprint(np.arange(10))
 
 
+@needs_pandas
 @pytest.mark.parametrize("make", [
     lambda: {1, 2}, lambda: iter([1]), lambda: (lambda: None),
     lambda: StringIO("hidden native state"), lambda: np.ma.array([1], mask=[True]),
@@ -239,6 +250,7 @@ def test_jax_small_cpu_array_identity_placement_and_no_host_copy(monkeypatch):
         array[0] = 4
 
 
+@needs_pandas
 def test_pandas_primitive_string_dtype_and_missing_values():
     series = pd.Series(["EX", None, "T1"], dtype=pd.StringDtype(storage="python", na_value=np.nan))
     before = fingerprint(series)
@@ -260,6 +272,7 @@ def test_jax_placement_is_in_fingerprint(monkeypatch):
     assert fingerprint(array) != before
 
 
+@needs_pandas
 def test_nullable_pandas_strings_are_validated_and_frozen():
     series = pd.Series(["EX", None, "T1"], dtype=pd.StringDtype(storage="python"))
     before = fingerprint(series)
@@ -269,6 +282,7 @@ def test_nullable_pandas_strings_are_validated_and_frozen():
     assert fingerprint(series) == before
 
 
+@needs_pandas
 def test_index_dtype_and_duplicate_columns_are_bound():
     a = pd.DataFrame([[1, 2], [3, 4]], columns=["same", "same"])
     b = a.copy(deep=True)
@@ -280,6 +294,7 @@ def test_index_dtype_and_duplicate_columns_are_bound():
     assert not a.to_numpy(copy=False).flags.writeable
 
 
+@needs_pandas
 @pytest.mark.parametrize("workers", [1, 2, 32])
 def test_workers_do_not_change_the_digest(workers):
     value = {"big": np.arange(300_000, dtype=np.float64), "small": [np.ones(3), "x"], "frame": payload()["tables"][0]}
@@ -298,5 +313,20 @@ def test_no_pandas_import_for_values_without_pandas():
             "v = {'a': np.arange(3), 'b': [1.5, 'x', None], 'c': np.array(['u', 'v'])}\n"
             "freeze_arrays(v); content_fingerprint(v)\n"
             "assert 'pandas' not in sys.modules, 'pandas imported'\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+
+
+def test_object_arrays_need_pandas_and_fail_closed_without_it():
+    code = ("import sys, numpy as np\n"
+            "sys.modules['pandas'] = None\n"                      # pandas not installed
+            "from hepsimlib.library.fingerprint import content_fingerprint\n"
+            "content_fingerprint({'a': np.arange(3), 'u': np.array(['x', 'y'])})\n"
+            "try:\n"
+            "    content_fingerprint(np.array(['EX', 'T1'], dtype=object))\n"
+            "except TypeError as exc:\n"
+            "    assert 'needs pandas' in str(exc), exc\n"
+            "else:\n"
+            "    raise AssertionError('object array accepted without pandas')\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr

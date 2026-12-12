@@ -17,7 +17,9 @@ host replacement is intentionally equivalent. Neither operation deep-copies data
 Unknown types, dtypes (structured, datetime, nullable or categorical pandas columns), object arrays of anything but
 string labels, hidden ``__slots__`` state and cycles fail closed (TypeError, ValueError). Shared references are legal.
 
-Standard library and NumPy; pandas and JAX are used only when the value holds their objects (neither is imported).
+Standard library and NumPy. pandas and JAX are used when the value holds their objects (neither is imported for
+them); validating the string labels of a NumPy object array imports pandas, and without pandas such an array fails
+closed (TypeError).
 """
 
 import dataclasses
@@ -277,7 +279,7 @@ def freeze_arrays(value):
 
 
 def content_fingerprint(value, *, workers=4):
-    """Return the same order-sensitive SHA256 digest (hex) with optional parallel leaves.
+    """Order-sensitive SHA256 digest (hex) of ``value``, with optional parallel leaves.
 
     Shared references are legal and equivalent to equal independent host
     values; cycles fail closed. NumPy writeability and pandas' internal caches
