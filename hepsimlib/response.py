@@ -12,7 +12,9 @@ reco - truth, fit-quality outputs, ...). Two ways to draw them, both kept here:
     (``pool_pick``). It keeps any tail dependence the Gaussian copula cannot.
 
 Build side (host, NumPy): ``qnodes``, ``icdf``, ``normal_scores``, ``copula``, ``widen`` (the first of a list of
-growing selections with enough entries). Draw side: ``node``, ``interp_index``, ``sample``, ``copula_uniforms``,
+growing selections with enough entries), ``pool_bins`` (per-bin pools of at most a given size, empty bins borrowing
+the nearest filled one), ``binned_fraction`` (a flag fraction per bin relative to a reference, e.g. a survival curve)
+and ``nearest_filled``. Draw side: ``node``, ``interp_index``, ``sample``, ``copula_uniforms``,
 ``pool_pick`` and their ``*_jax`` twins, which compute with the dtype of their inputs (float32 or float64) and give
 the same values as the NumPy functions for the same uniforms and normals. Knobs: ``interpolate`` (two tables built on
 the same bins at two values of a continuous knob, mixed at a fraction w) and ``at_knob`` (a grid of such tables).
@@ -76,6 +78,65 @@ def widen(selections, minimum):
     return next(k for k, s in enumerate(selections) if np.sum(s) >= minimum or k == last)
 
 
+def nearest_filled(filled):
+    """Index of the nearest filled bin of each bin (itself when filled; the lower one on a tie) from a boolean mask
+    of the filled bins. ValueError when none is filled."""
+    nz = np.flatnonzero(filled)
+    if not len(nz):
+        raise ValueError("nearest_filled needs at least one filled bin")
+    return nz[np.argmin(np.abs(nz[None, :] - np.arange(len(filled))[:, None]), axis=1)]
+
+
+def pool_bins(key, edges, pool_max, *, seed=1, borrow=True):
+    """Per-bin pools of the rows of a key: (start, count, rows, empty). Each row goes to its bin of ``edges`` (values
+    outside the edges clipped to the end bins); a bin keeps at most ``pool_max`` rows, a uniform subsample
+    (``np.random.default_rng(seed).choice(..., replace=False)``, sorted; the bins drawn in order). ``rows`` (int64)
+    holds the kept row indices bin by bin, bin k at ``rows[start[k]:start[k] + count[k]]``; ``empty`` marks the bins
+    without rows. With ``borrow`` an empty bin takes the start and count of the nearest filled bin
+    (:func:`nearest_filled`), so no count is 0. ValueError when every bin is empty (no rows)."""
+    edges = np.asarray(edges)
+    nb = len(edges) - 1
+    b = np.clip(np.searchsorted(edges, key, side="right") - 1, 0, nb - 1)
+    rng = np.random.default_rng(seed)
+    start, count, idx, total = np.zeros(nb, np.int64), np.zeros(nb, np.int64), [], 0
+    for k in range(nb):
+        rows = np.flatnonzero(b == k)
+        if len(rows) > pool_max:
+            rows = np.sort(rng.choice(rows, pool_max, replace=False))
+        start[k], count[k] = total, len(rows)
+        total += len(rows)
+        idx.append(rows)
+    empty = count == 0
+    if empty.all():
+        raise ValueError("pool_bins: every bin is empty")
+    if borrow:
+        src = nearest_filled(~empty)
+        start, count = start[src], count[src]
+    return start, count, np.concatenate(idx), empty
+
+
+def binned_fraction(flags, x, edges, *, mask=None, reference=1.0, cap=1.0):
+    """Fraction of the flagged rows per bin of x, over ``reference``, at most ``cap`` (None: no cap): (fraction
+    float64, counts int64). Bins are [edges[k], edges[k + 1]); rows outside the edges or outside ``mask`` are not
+    counted. An empty bin takes the value of the nearest filled bin (:func:`nearest_filled`). ValueError when every
+    bin is empty. Example: a survival curve, the hit fraction per bin of a time over the hit fraction well inside."""
+    flags, edges = np.asarray(flags, bool), np.asarray(edges)
+    m0 = np.ones(flags.shape, bool) if mask is None else np.asarray(mask, bool)
+    nb = len(edges) - 1
+    xb = np.searchsorted(edges, x, side="right") - 1
+    frac = np.full(nb, np.nan)
+    counts = np.zeros(nb, np.int64)
+    for k in range(nb):
+        m = m0 & (xb == k)
+        counts[k] = m.sum()
+        if m.any():
+            f = flags[m].mean() / reference
+            frac[k] = f if cap is None else min(cap, f)
+    if np.isnan(frac).all():
+        raise ValueError("binned_fraction: every bin is empty")
+    return frac[nearest_filled(~np.isnan(frac))], counts
+
+
 # ---- draws (NumPy) ----------------------------------------------------------------------------------------------
 
 def node(u, nq):
@@ -109,8 +170,12 @@ def pool_pick(start, count, idx, u):
     """Row of the pool drawn by each uniform u: the bin's pool is ``idx[start:start + count]`` (start, count already
     gathered per draw); an empty pool gives its first slot, clamped to the last row of idx, which is a row of another
     bin: mask draws of bins with count == 0. Integer picks follow the rounding of u * count in the dtype of u, so a
-    float32 pick can differ by one row from a float64 one at a k / count boundary."""
+    float32 pick can differ by one row from a float64 one at a k / count boundary. ``idx=None``: the pooled rows are
+    stored bin by bin themselves (:func:`pool_bins` rows applied to the per-row arrays); the slot ``start + pick`` is
+    returned, not clamped (an empty pool's slot ``start`` may be past the last row)."""
     j = start + np.minimum((u * count).astype(np.int64), np.maximum(count - 1, 0))
+    if idx is None:
+        return j
     return idx[np.minimum(j, len(idx) - 1)]
 
 
@@ -145,9 +210,11 @@ def copula_uniforms_jax(chol, normals):
 
 
 def pool_pick_jax(start, count, idx, u):
-    """:func:`pool_pick` on device arrays (int32 indices)."""
+    """:func:`pool_pick` on device arrays (int32 picks; ``idx=None`` returns the slot as there)."""
     import jax.numpy as jnp
     j = start + jnp.minimum((u * count).astype(jnp.int32), jnp.maximum(count - 1, 0))
+    if idx is None:
+        return j
     return idx[jnp.clip(j, 0, idx.shape[0] - 1)]
 
 

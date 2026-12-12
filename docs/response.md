@@ -20,6 +20,18 @@ bin, located by `pool_start` and `pool_count`. A draw takes one row (`pool_pick`
 reference event. This keeps the tail dependence that a Gaussian copula loses. For example, a momentum outlier of a
 track fit usually comes with off-cut geometry.
 
+`pool_bins(key, edges, pool_max, seed=...)` builds such pools from one key per reference row (values outside the
+edges go to the end bins): each bin keeps at most `pool_max` rows, a uniform subsample drawn with
+`np.random.default_rng(seed)` bin by bin, sorted. It returns `(start, count, rows, empty)`; `rows` (int64, bin by bin)
+can serve as `pool_idx` or select the per-row arrays themselves, so that the pooled rows are stored bin by bin. An
+empty bin borrows the start and count of the nearest filled bin (`nearest_filled`, the lower one on a tie) unless
+`borrow=False`; `empty` records which bins did. `pool_pick(start, count, None, u)` draws from rows stored bin by bin:
+it returns the slot itself, unclamped.
+
+`binned_fraction(flags, x, edges, mask=..., reference=..., cap=1.0)` is the fraction of flagged rows per bin of x over
+a reference fraction, capped (a survival or efficiency curve relative to a plateau). Bins are half-open, rows outside
+the edges are not counted, and an empty bin takes the nearest filled bin's value.
+
 **Sparse bins** widen at build time. `widen(selections, minimum)` returns the first of a list of growing selections
 (the bin, then its neighbours, then a row of bins, then everything) that has enough entries. The index is the
 fallback level a table records, which `hepsimlib.library.domain.DomainCounter` counts at run time.

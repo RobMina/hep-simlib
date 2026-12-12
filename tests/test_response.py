@@ -256,3 +256,104 @@ def test_empty_inputs_are_refused():
         R.icdf([])
     with pytest.raises(ValueError, match="non-empty grid"):
         R.at_knob({}, 1.0, None)
+
+
+# ---- pool building and binned fractions -------------------------------------------------------------------------
+
+def _loop_pools(key, edges, pool_max, seed):
+    """A plain loop of the pool build (per-bin subsample, then empty bins borrow the nearest filled bin)."""
+    nb = len(edges) - 1
+    b = np.clip(np.searchsorted(edges, key, side="right") - 1, 0, nb - 1)
+    rng = np.random.default_rng(seed)
+    start, count, idx = np.zeros(nb, np.int64), np.zeros(nb, np.int64), []
+    for k in range(nb):
+        rows = np.flatnonzero(b == k)
+        if len(rows) > pool_max:
+            rows = np.sort(rng.choice(rows, pool_max, replace=False))
+        start[k], count[k] = sum(len(i) for i in idx), len(rows)
+        idx.append(rows)
+    empty = count == 0
+    filled = np.flatnonzero(~empty)
+    for k in np.flatnonzero(empty):
+        j = filled[np.argmin(np.abs(filled - k))]
+        start[k], count[k] = start[j], count[j]
+    return start, count, np.concatenate(idx), empty
+
+
+def test_nearest_filled_takes_the_lower_bin_on_a_tie():
+    assert R.nearest_filled(np.array([False, True, False, True, False, False])).tolist() == [1, 1, 1, 3, 3, 3]
+    with pytest.raises(ValueError, match="filled"):
+        R.nearest_filled(np.zeros(3, bool))
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_pool_bins_matches_a_loop_and_borrows(dtype):
+    rng = np.random.default_rng(11)
+    edges = np.geomspace(0.01, 300.0, 31)
+    key = np.concatenate([rng.lognormal(0.0, 1.5, 3000), [1e-4, 1e4], rng.uniform(40, 41, 60)]).astype(dtype)
+    key = key[(key < 0.5) | (key > 2.0)]                         # a gap of empty bins in the middle
+    start, count, rows, empty = R.pool_bins(key, edges, 50, seed=3)
+    want = _loop_pools(key, edges, 50, 3)
+    for got, ref in zip((start, count, rows, empty), want):
+        np.testing.assert_array_equal(got, ref)
+        assert got.dtype == ref.dtype
+    assert rows.dtype == np.int64 and empty.any() and np.all(count > 0) and np.all(count <= 50)
+    nb = len(edges) - 1
+    b = np.clip(np.searchsorted(edges, key, side="right") - 1, 0, nb - 1)
+    for k in np.flatnonzero(~empty):
+        pool = rows[start[k]:start[k] + count[k]]
+        assert np.all(np.diff(pool) > 0) and np.all(b[pool] == k)
+        assert count[k] == min(50, np.sum(b == k))
+    assert b[rows[start[0]]] == 0 and b[rows[start[-1]]] == nb - 1     # clipped to the end bins
+    _, c2, r2, e2 = R.pool_bins(key, edges, 50, seed=3, borrow=False)
+    np.testing.assert_array_equal(r2, rows)
+    np.testing.assert_array_equal(e2, empty)
+    assert np.all(c2[empty] == 0) and np.array_equal(c2[~empty], count[~empty])
+    with pytest.raises(ValueError, match="every bin is empty"):
+        R.pool_bins(np.zeros(0, dtype), edges, 50)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_binned_fraction(dtype):
+    edges = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+    x = np.array([-1.0, 0.5, 0.5, 0.5, 0.5, 3.5, 5.0, 9.0, 1.5]).astype(dtype)
+    flags = np.array([1, 1, 1, 0, 0, 1, 1, 1, 0], bool)
+    mask = np.array([1, 1, 1, 1, 1, 1, 1, 1, 0], bool)
+    frac, counts = R.binned_fraction(flags, x, edges, mask=mask, reference=0.8)
+    assert counts.tolist() == [4, 0, 0, 1, 0] and frac.dtype == np.float64        # x = 5 and outside: not counted
+    # bin 0: 0.5 / 0.8; bin 3: 1 / 0.8 capped at 1; the empty bin 1 takes bin 0, bins 2 and 4 take bin 3
+    np.testing.assert_array_equal(frac, [0.5 / 0.8, 0.5 / 0.8, 1.0, 1.0, 1.0])
+    raw, _ = R.binned_fraction(flags, x, edges, mask=mask, reference=0.8, cap=None)
+    assert raw[3] == 1.0 / 0.8
+    plain, n = R.binned_fraction(flags, x, edges)
+    assert n.tolist() == [4, 1, 0, 1, 0]
+    np.testing.assert_array_equal(plain, [0.5, 0.0, 0.0, 1.0, 1.0])      # bin 2: a tie, the lower bin's value
+    with pytest.raises(ValueError, match="every bin is empty"):
+        R.binned_fraction(flags, x + dtype(100), edges)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_pool_pick_slot_without_idx(dtype):
+    rng = np.random.default_rng(12)
+    start, count = np.array([0, 3, 3, 9]), np.array([3, 6, 6, 1])
+    b = rng.integers(0, 4, 500)
+    u = np.concatenate([rng.random(497), [0.0, 1.0, 1 - 1e-7]]).astype(dtype)
+    slot = R.pool_pick(start[b], count[b], None, u)
+    assert np.all(slot >= start[b]) and np.all(slot < start[b] + count[b])
+    np.testing.assert_array_equal(slot, R.pool_pick(start[b], count[b], np.arange(10), u))
+    assert R.pool_pick(np.array([10]), np.array([0]), None, np.array([0.5], dtype)).tolist() == [10]  # not clamped
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_pool_pick_slot_without_idx_jax(x64, dtype):
+    import jax.numpy as jnp
+    rng = np.random.default_rng(13)
+    start, count = np.array([0, 3, 3, 9], np.int32), np.array([3, 6, 6, 1], np.int32)
+    b = rng.integers(0, 4, 500)
+    u = np.concatenate([rng.random(497), [0.0, 1.0, 1 - 1e-7]]).astype(dtype)
+    slot = R.pool_pick_jax(jnp.asarray(start)[b], jnp.asarray(count)[b], None, jnp.asarray(u))
+    assert slot.dtype == jnp.int32
+    np.testing.assert_array_equal(np.asarray(slot), R.pool_pick(start[b], count[b], None, u))
+    cnt = jnp.asarray(count)[b]                                   # the plain pick of a table without empty pools
+    plain = jnp.asarray(start)[b] + jnp.minimum((jnp.asarray(u) * cnt).astype(jnp.int32), cnt - 1)
+    np.testing.assert_array_equal(np.asarray(slot), np.asarray(plain))
