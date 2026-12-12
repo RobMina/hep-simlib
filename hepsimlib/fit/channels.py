@@ -94,6 +94,36 @@ def profile_offset(channel, observed_t, expected_t, n_channels, sigma=None):
         return np.where(den > 0, np.bincount(ch, v * (t - T), minlength=n_channels) / den, np.nan)
 
 
+def profile_slope(channel, n_channels, x, y, weights=None):
+    """Weighted least squares of ``y = intercept[c] + slope * x`` with the per-channel intercepts profiled out.
+
+    Returns ``(slope, intercepts[n_channels], rms, slope_err)``: ``rms`` is the weighted RMS of the residuals and
+    ``slope_err`` the slope error with the residual scale estimated (``n - n_channels - 1`` degrees of freedom, at
+    least 1). A shared slope (an attenuation, a signal speed) with free per-channel offsets, in closed form: every
+    channel needs a row with finite positive total weight, and the slope needs ``x`` to vary within channels
+    (ValueError otherwise). NumPy, float64.
+    """
+    index = _channel_index(channel, n_channels)
+    distance, residual = np.asarray(x, np.float64), np.asarray(y, np.float64)
+    weights = np.ones(len(index)) if weights is None else np.asarray(weights, np.float64)
+    weight_sum = np.bincount(index, weights=weights, minlength=n_channels)
+    if not np.isfinite(weight_sum).all() or np.any(weight_sum <= 0):
+        raise ValueError("each channel needs a row with finite positive weight")
+    xd = np.bincount(index, weights=weights * distance, minlength=n_channels) / weight_sum
+    yd = np.bincount(index, weights=weights * residual, minlength=n_channels) / weight_sum
+    x, y = distance - xd[index], residual - yd[index]
+    denominator = np.dot(weights, x * x)
+    if not np.isfinite(denominator) or denominator <= np.finfo(float).eps * np.dot(weights, distance * distance):
+        raise ValueError("the shared slope requires within-channel variation of x")
+    slope = np.dot(weights * x, y) / denominator
+    intercepts = yd - slope * xd
+    errors = y - slope * x
+    rms = np.sqrt(np.average(errors**2, weights=weights))
+    dof = max(len(index) - n_channels - 1, 1)
+    slope_err = np.sqrt(np.dot(weights, errors**2) / dof / denominator)
+    return slope, intercepts, rms, slope_err
+
+
 def gauge(values, weights=None):
     """Sum-to-zero gauge: ``(shift, values - shift)`` with ``shift`` the (weighted) mean, which a degenerate global
     parameter absorbs. NaN values (channels without data) are ignored in the mean."""

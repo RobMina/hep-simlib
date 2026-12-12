@@ -15,6 +15,9 @@ An objective is any object with ``value(theta) -> float`` and ``value_and_grad(t
 Gauss-Newton, ``terms(theta) -> GNTerms(nll, grad[p], info[p, p])``, where ``info`` is the Fisher information (the
 Gauss-Newton matrix). :mod:`hepsimlib.fit.objectives` builds them from residuals, expected counts or a scalar
 function; a plain callable is accepted too (``terms`` for Gauss-Newton, ``value_and_grad`` for L-BFGS).
+
+For box-limited fits: :func:`lbfgsb` (SciPy's L-BFGS-B in scaled coordinates, with edge snapping) and
+:func:`newton_polish` (active-set Newton steps with an exact Hessian after it).
 """
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -278,3 +281,87 @@ def lbfgs(objective, theta0, *, fixed=None, scale=None, max_iter=500, history=10
     return FitResult(theta=theta, nll=f, grad=grad, info=None if info is None else np.asarray(info),
                      converged=converged, iterations=it, rejected_steps=rejected, message=message, fixed=held,
                      scale=s, history=hist)
+
+
+def lbfgsb(value_and_grad, theta0, free, scale, *, limits=None, snap=(), snap_tol=1e-3, options=None):
+    """SciPy's L-BFGS-B on the free parameters in scaled coordinates, with box limits and edge snapping.
+
+    The free parameters move as ``theta[free] = theta0[free] + scale * u`` (``scale`` has one entry per free
+    parameter, e.g. ``diag(info)**-0.5`` at the start); ``limits`` maps a parameter index to its ``(lo, hi)`` box,
+    passed to L-BFGS-B in ``u``. ``value_and_grad(theta) -> (value, grad over all parameters)``. After the fit, a
+    parameter of ``snap`` that is within ``snap_tol`` (in units of its scale) of an edge with the gradient pushing
+    outward is set exactly to that edge and listed in ``at_bound``: hold it there (no curvature error for it).
+    ``options`` go to ``scipy.optimize.minimize`` (default ``maxiter`` 3000, ``ftol`` 1e-15, ``gtol`` 1e-7,
+    ``maxcor`` 30). Returns ``(theta, result, at_bound)``, ``result`` SciPy's. Host float64; needs SciPy.
+    """
+    from scipy.optimize import minimize
+    limits = {} if limits is None else limits
+    free = np.asarray(free, bool)
+    scale = np.asarray(scale, np.float64)
+    base = np.array(theta0, dtype=np.float64, copy=True)
+
+    def full(u):
+        t = base.copy()
+        t[free] = base[free] + scale * u
+        return t
+
+    def loss(u):
+        value, grad = value_and_grad(full(u))
+        return value, grad[free] * scale
+
+    bounds = [tuple((b - base[k]) / scale[i] for b in limits[k]) if k in limits else (None, None)
+              for i, k in enumerate(np.flatnonzero(free))]
+    opts = {"maxiter": 3000, "ftol": 1e-15, "gtol": 1e-7, "maxcor": 30} if options is None else options
+    result = minimize(loss, np.zeros(free.sum()), jac=True, method="L-BFGS-B", bounds=bounds, options=opts)
+    theta = full(result.x)
+    grad = value_and_grad(theta)[1]
+    index = {k: i for i, k in enumerate(np.flatnonzero(free))}
+    at_bound = []
+    for k in snap:
+        if not free[k]:
+            continue
+        lo, hi = limits[k]
+        sk = scale[index[k]]
+        if ((theta[k] - lo) / sk < snap_tol and grad[k] > 0) or ((hi - theta[k]) / sk < snap_tol and grad[k] < 0):
+            at_bound.append(k)
+            theta[k] = lo if (theta[k] - lo) / sk < snap_tol else hi
+    return theta, result, at_bound
+
+
+def newton_polish(value, grad, hessian, theta, free, limits=None, steps=4):
+    """Active-set Newton steps after a quasi-Newton fit, kept while the value does not increase.
+
+    ``value(theta) -> float``, ``grad(theta) -> grad over all parameters``, ``hessian(theta, free) -> the full
+    Hessian`` (its free block is used; ``free`` lets the caller skip terms of held parameters). Each step solves
+    ``H dtheta = g`` on the free parameters. A parameter of ``limits`` (index -> ``(lo, hi)``) whose step would leave
+    its box is set to the edge and held; the step is then recomputed without it. Stops after ``steps`` accepted or
+    rejected steps (plus two for held parameters), at a singular Hessian, or when the value would increase.
+    Returns ``(theta, pinned)``: the polished parameters and the indices held at an edge. Host float64.
+    """
+    limits = {} if limits is None else limits
+    theta = np.array(theta, dtype=np.float64, copy=True)
+    free = np.array(free, dtype=bool, copy=True)
+    pinned = []
+    f = value(theta)
+    for _ in range(steps + 2):
+        H = hessian(theta, free)[np.ix_(free, free)]
+        g = grad(theta)[free]
+        try:
+            step = np.linalg.solve(H, g)
+        except np.linalg.LinAlgError:
+            break
+        trial = theta.copy()
+        trial[free] -= step
+        crossed = [k for k in limits if free[k] and not limits[k][0] <= trial[k] <= limits[k][1]]
+        if crossed:
+            for k in crossed:
+                theta[k] = min(max(trial[k], limits[k][0]), limits[k][1])
+                free[k] = False
+                pinned.append(k)
+            f = value(theta)
+            continue
+        ft = value(trial)
+        if not np.isfinite(ft) or ft > f:
+            break
+        theta, f = trial, ft
+    return theta, pinned
