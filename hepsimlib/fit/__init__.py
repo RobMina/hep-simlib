@@ -9,8 +9,8 @@
     fisher       covariance from the information, Schur complements, marginal covariances, transforms, the
                  mean-plus-centred-terms gauge matrix
 
-NumPy and the standard library; JAX is imported only when a JAX Jacobian is asked for (extra ``jax``). A float64 JAX
-path needs ``jax_enable_x64``.
+NumPy and the standard library; JAX is imported only when a JAX Jacobian is asked for (extra ``jax``), SciPy only by
+``lbfgsb`` (extras ``validation``, ``likelihood``). A float64 JAX path needs ``jax_enable_x64``.
 """
 from . import channels, fisher, objectives, optimize  # noqa: F401
 from ._backend import highest_precision, jacobian  # noqa: F401

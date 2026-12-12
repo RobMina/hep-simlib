@@ -101,7 +101,8 @@ def profile_slope(channel, n_channels, x, y, weights=None):
     ``slope_err`` the slope error with the residual scale estimated (``n - n_channels - 1`` degrees of freedom, at
     least 1). A shared slope (an attenuation, a signal speed) with free per-channel offsets, in closed form: every
     channel needs a row with finite positive total weight, and the slope needs ``x`` to vary within channels
-    (ValueError otherwise). NumPy, float64.
+    (ValueError otherwise). Row weights, ``x`` and ``y`` are not checked one by one: pass finite values and positive
+    weights. NumPy, float64.
     """
     index = _channel_index(channel, n_channels)
     distance, residual = np.asarray(x, np.float64), np.asarray(y, np.float64)

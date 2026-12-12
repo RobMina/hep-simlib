@@ -291,11 +291,14 @@ def lbfgsb(value_and_grad, theta0, free, scale, *, limits=None, snap=(), snap_to
     passed to L-BFGS-B in ``u``. ``value_and_grad(theta) -> (value, grad over all parameters)``. After the fit, a
     parameter of ``snap`` that is within ``snap_tol`` (in units of its scale) of an edge with the gradient pushing
     outward is set exactly to that edge and listed in ``at_bound``: hold it there (no curvature error for it).
-    ``options`` go to ``scipy.optimize.minimize`` (default ``maxiter`` 3000, ``ftol`` 1e-15, ``gtol`` 1e-7,
-    ``maxcor`` 30). Returns ``(theta, result, at_bound)``, ``result`` SciPy's. Host float64; needs SciPy.
+    ``options`` go to ``scipy.optimize.minimize`` and replace the defaults (``maxiter`` 3000, ``ftol`` 1e-15,
+    ``gtol`` 1e-7, ``maxcor`` 30) as a whole. Every index of ``snap`` needs a box in ``limits``. Returns
+    ``(theta, result, at_bound)``, ``result`` SciPy's. Host float64; needs SciPy.
     """
     from scipy.optimize import minimize
     limits = {} if limits is None else limits
+    if any(k not in limits for k in snap):
+        raise ValueError("every snap index needs a box in limits")
     free = np.asarray(free, bool)
     scale = np.asarray(scale, np.float64)
     base = np.array(theta0, dtype=np.float64, copy=True)
@@ -334,8 +337,9 @@ def newton_polish(value, grad, hessian, theta, free, limits=None, steps=4):
     ``value(theta) -> float``, ``grad(theta) -> grad over all parameters``, ``hessian(theta, free) -> the full
     Hessian`` (its free block is used; ``free`` lets the caller skip terms of held parameters). Each step solves
     ``H dtheta = g`` on the free parameters. A parameter of ``limits`` (index -> ``(lo, hi)``) whose step would leave
-    its box is set to the edge and held; the step is then recomputed without it. Stops after ``steps`` accepted or
-    rejected steps (plus two for held parameters), at a singular Hessian, or when the value would increase.
+    its box is set to the edge and held, and the step is recomputed without it; the value is not checked at that
+    clip, so it can rise there. At most ``steps + 2`` iterations, each pin using one; stops at the first step that
+    would increase the value (or give a non-finite one) and at a singular Hessian.
     Returns ``(theta, pinned)``: the polished parameters and the indices held at an edge. Host float64.
     """
     limits = {} if limits is None else limits
