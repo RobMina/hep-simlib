@@ -26,10 +26,11 @@ library can be checked, cited, distributed and compared the same way, whatever e
 | `hepsimlib.likelihood` | likelihood templates for fits that stop before digitization: detection as a Poisson probability at a threshold, the censored seen/silent crossing likelihood with fitted widths and walk, order-statistic (k-th arrival) timing with any delay distribution; NumPy + SciPy (extra `likelihood`) or JAX |
 | `hepsimlib.expected` | the expected response of table libraries: energy-deposit steps to expected photoelectrons and arrival-time distributions per channel, deterministic, multilinear between cell centres (position gradients for alignment), NumPy float64 or JAX float32/float64 |
 | `hepsimlib.response` | binned conditional response: tail-dense inverse CDFs, a Gaussian copula of normal scores, empirical per-bin pools, fallback widening, and tables mixed along a continuous knob; NumPy draws with JAX float32/float64 twins |
+| `hepsimlib.donors` | donor libraries: whole recorded patterns drawn per query from binned cells, the nearest occupied cell of a group, draws among the k nearest in a key, nearest donors by a caller's metric, CSR gathers of the donor's rows; NumPy with JAX twins |
 | `hepsimlib.profile` | the few per-experiment settings: allowed subsystems, the device-float and cache variables, the release URL, bank names |
 
 Specifications: [libraries](docs/libraries.md), [component response](docs/component-response.md),
-[recording component trials](docs/component-training.md), [the recorder and the capture tables](docs/recorder.md), [differentiable response and calibration](docs/calibration.md) (design), [binned conditional response](docs/response.md).
+[recording component trials](docs/component-training.md), [the recorder and the capture tables](docs/recorder.md), [differentiable response and calibration](docs/calibration.md) (design), [binned conditional response](docs/response.md), [donor libraries](docs/donors.md).
 
 The package depends on NumPy only; the `*_jax` helpers import JAX when called (extra `jax`). It holds no experiment
 names, data or libraries: an experiment package installs its own profile once and keeps its libraries in its own
