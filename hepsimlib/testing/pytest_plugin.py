@@ -29,10 +29,16 @@ os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 
 def pytest_addoption(parser):
-    parser.addoption("--runslow", action="store_true", default=False,
-                     help="also run @pytest.mark.slow statistical validations (large samples, GB-scale memory)")
-    parser.addoption("--runweekly", action="store_true", default=False,
-                     help="also run @pytest.mark.weekly validations (tens of minutes; not selected by --runslow)")
+    """Add ``--runslow`` and ``--runweekly``. Each conftest that imports this hook calls it, so a session over several
+    test directories calls it more than once: an option already added is left as it is."""
+    for name, help_ in (("--runslow", "also run @pytest.mark.slow statistical validations (large samples, GB-scale "
+                                      "memory)"),
+                        ("--runweekly", "also run @pytest.mark.weekly validations (tens of minutes; not selected by "
+                                        "--runslow)")):
+        try:
+            parser.addoption(name, action="store_true", default=False, help=help_)
+        except ValueError:   # added by another conftest in this session
+            pass
 
 
 def pytest_configure(config):

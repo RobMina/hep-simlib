@@ -51,6 +51,22 @@ def test_tiers(tmp_path, args, want):
     assert passed == want, out.stdout + out.stderr
 
 
+def test_hooks_imported_by_several_conftests(tmp_path):
+    """One session over two test directories whose conftests both import the hooks: the options are added once."""
+    pytest.importorskip("pytest")
+    hooks = ("from hepsimlib.testing.pytest_plugin import (release_jax_caches, pytest_addoption,  # noqa: F401\n"
+             "                                             pytest_collection_modifyitems, pytest_configure)\n")
+    for sub in ("a", "b"):
+        (tmp_path / sub).mkdir()
+        (tmp_path / sub / "conftest.py").write_text(hooks)
+        (tmp_path / sub / f"test_{sub}.py").write_text(SUITE)
+    out = subprocess.run([sys.executable, "-m", "pytest", "-rA", "-q", "-p", "no:cacheprovider", "--runslow",
+                          str(tmp_path / "a"), str(tmp_path / "b")], capture_output=True, text=True, cwd=tmp_path)
+    assert out.returncode == 0, out.stdout + out.stderr
+    passed = [ln for ln in out.stdout.splitlines() if ln.startswith("PASSED")]
+    assert len(passed) == 2 * 5, out.stdout
+
+
 def test_user_names_match_whole_tokens_by_hash():
     names = SP.UserNames({hashlib.sha256(b"alice").hexdigest()})
     assert names.search("user ALICE here") and names.search("/data/alice/x") and names.search("nts.alice.tv2")
