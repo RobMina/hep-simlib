@@ -46,3 +46,10 @@ def test_jax_twin_matches(x64, dtype):
     batched = x64.vmap(lambda r, x: S.cdf_bin_jax(jnp.asarray(cdf), r, x))(jnp.asarray(row).reshape(10, 100),
                                                                         jnp.asarray(u).reshape(10, 100))
     np.testing.assert_array_equal(np.asarray(batched).ravel(), S.cdf_bin(cdf, row, u))
+
+
+def test_python_scalar_uniform_compares_in_the_table_dtype(x64):
+    import jax.numpy as jnp
+    cdf = np.array([[0.3, 1.0]], np.float32)
+    u = float(np.float32(0.3)) + 1e-9                  # above the float32 0.3 in float64, equal to it in float32
+    assert S.cdf_bin(cdf, 0, u) == int(S.cdf_bin_jax(jnp.asarray(cdf), 0, u)) == 0

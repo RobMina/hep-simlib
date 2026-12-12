@@ -86,3 +86,19 @@ def test_flat_direction_fails_the_hessian_check(x64):
                            gn_iterations=2)
     assert not np.any(np.asarray(fit.hess_ok))
     assert B.tiny_of(np.float64) == 1e-300 and B.tiny_of(np.float32) == float(np.finfo(np.float32).tiny)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_vmap_and_bound_dtype_cast(x64, dtype):
+    import jax.numpy as jnp
+    t, y, p0, lo, hi, _ = problem(dtype, K=4, noise=0.5, seed=2)
+
+    def one(t, y, p0, lo, hi):
+        return B.bounded_lm_jax(gumbel_model(t, y), p0, lo, hi, lm_iterations=20, gn_iterations=4)
+    direct = one(*(jnp.asarray(a) for a in (t, y, p0, lo, hi)))
+    split = x64.vmap(one)(*(jnp.asarray(a).reshape(2, 2, -1) for a in (t, y, p0, lo, hi)))
+    tol = 1e-4 if dtype == np.float32 else 1e-10
+    np.testing.assert_allclose(np.asarray(split.params).reshape(4, 3), np.asarray(direct.params), rtol=tol, atol=tol)
+    wide = B.bounded_lm_jax(gumbel_model(jnp.asarray(t), jnp.asarray(y)), jnp.asarray(p0), lo.astype(np.float64),
+                            hi.astype(np.float64), weights=np.ones(y.shape), lm_iterations=20, gn_iterations=4)
+    assert wide.params.dtype == dtype and wide.chi2.dtype == dtype

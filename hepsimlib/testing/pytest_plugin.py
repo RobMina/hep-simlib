@@ -16,7 +16,8 @@ Use it as a plugin (``pytest -p hepsimlib.testing.pytest_plugin``, or
   ``--runweekly`` is given or ``-m`` selects ``weekly``; ``--runslow`` does not select it. A per-change run passes
   nothing, a nightly run ``--runslow``, a weekly run ``--runweekly -m weekly``.
 - **Parameter subsets.** ``@pytest.mark.pr_params("id", ...)`` on a parametrized test keeps only the listed
-  parameter ids in a per-change run; the other ids are marked slow, so every case still runs with ``--runslow``.
+  parameter ids (the full callspec id, ``a-x1`` for stacked parametrize) in a per-change run; the other ids are
+  marked slow, so every case still runs with ``--runslow``.
 """
 import gc
 import os

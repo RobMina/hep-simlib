@@ -60,7 +60,7 @@ def test_user_names_match_whole_tokens_by_hash():
 def test_site_path_patterns():
     pats = SP.patterns({hashlib.sha256(b"alice").hexdigest()}, prefixes=("scratch", "home", "data9"))
     for s in ("cd /scratch/abc", "'/scratch/abc'", "x=/home/u", "file:///data9/x", "out=/tmp/my_run",
-              "Path('/tmp/thread-h')", "mkdir /tmp/$USER/x", "D=${DATA:-/data9/x}", "cd ~/area/x", "alice"):
+              "Path('/tmp/run-a')", "mkdir /tmp/$USER/x", "D=${DATA:-/data9/x}", "cd ~/area/x", "alice"):
         assert SP.site_path_hit(s, pats), s
     for s in ("/usr/bin/env", "/path/to/scratch", "$HOME/scratch/x", "${SCRATCH}/scratch/y", "relative/home/z",
               "https://example.org/home/x", "/tmp", "mktemp -d /tmp/probe.XXXXXXXX", "/dev/shm/x", "~/.tool/kit",

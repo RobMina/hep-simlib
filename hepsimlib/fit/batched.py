@@ -9,17 +9,20 @@ for all K at once, with no data-dependent control flow, so it compiles once per 
   (:func:`to_external`, :func:`to_internal`); the fit runs in the unbounded internal u.
 - **Model.** ``model(p) -> (r, J)`` for p [K, P]: the residuals r = data - model [K, N] and the model's Jacobian
   J = d model / d p [K, N, P] (not the residuals'). The chain rule to u and the per-point weights w [K, N] (r and J
-  are multiplied by w, so w is 1 / sigma, and 0 masks padding) are applied here.
-- **Levenberg-Marquardt.** Damping lam (start ``lam0``) on the diagonal of J^T J (plus ``ridge`` times the identity):
+  are multiplied by w, so w is 1 / sigma, and 0 masks padding as long as the model is finite there: 0 * inf is NaN)
+  are applied here. A fixed parameter (hi == lo) is not supported (0 / 0 in the map); leave it out of p.
+- **Levenberg-Marquardt.** Damping lam (start ``lam0``) times (the diagonal of J^T J plus ``ridge``) is added to J^T J:
   a step that lowers chi2 is taken and lam *= 0.3, otherwise lam *= 10, clipped to [1e-9, 1e9]. Non-finite steps
   are zeroed.
-- **Gauss-Newton polish.** ``gn_iterations`` undamped steps, each tried at the fractions ``halvings`` in turn; the
-  first that lowers chi2 is kept.
+- **Gauss-Newton polish.** ``gn_iterations`` undamped steps (J^T J plus ``ridge`` times the identity), each tried at
+  the fractions ``halvings`` in turn; the first that lowers chi2 is kept.
 - **Result.** :class:`BatchedFit`: the parameters, chi2, the estimated distance to the minimum
-  edm = 0.5 g^T (J^T J)^-1 g, ``converged`` (edm finite and <= ``edm_tolerance`` max(chi2, 1)) and ``hess_ok``
-  (the smallest eigenvalue of J^T J above 1e-12 times the largest, with ``tiny`` as the floor of the largest).
+  edm = 0.5 g^T (J^T J + ridge)^-1 g with g = J^T r (half of Minuit's edm for a chi2), ``converged`` (edm finite
+  and <= ``edm_tolerance`` max(chi2, 1)) and ``hess_ok`` (the smallest eigenvalue of J^T J above 1e-12 times the
+  largest, with ``tiny`` as the floor of the largest).
 
-Computed in the dtype of p0 (float32 or float64); a float64 fit needs ``jax_enable_x64``. Each fit is independent:
+Computed in the dtype of p0 (float32 or float64; lo, hi and the weights are cast to it); a float64 fit needs
+``jax_enable_x64``. Each fit is independent:
 row k of the result depends only on row k of the inputs.
 """
 from typing import NamedTuple
@@ -64,6 +67,9 @@ def bounded_lm_jax(model, p0, lo, hi, *, weights=None, lm_iterations, gn_iterati
     from jax import lax
 
     dtype = p0.dtype
+    lo, hi = jnp.asarray(lo, dtype), jnp.asarray(hi, dtype)
+    if weights is not None:
+        weights = jnp.asarray(weights, dtype)
     P = p0.shape[-1]
     eye = jnp.eye(P, dtype=dtype)
     tiny = tiny_of(dtype) if tiny is None else tiny

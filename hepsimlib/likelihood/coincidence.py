@@ -49,10 +49,11 @@ def p_at_least(p):
 
 
 def p_at_least_k(p, k):
-    """[g]: P(at least k_i of the n elements of group i fire), p [g, n], k [g] integers in 0..n."""
+    """[g]: P(at least k_i of the n elements of group i fire), p [g, n], k [g] integers in 0..n (outside that range
+    NumPy raises and JAX clamps, as their indexing does)."""
     b = backend(p, k)
     xp = b.xp
-    cum = p_at_least(p)
+    cum = p_at_least(xp.asarray(p))
     if b.jax:
         return cum[xp.arange(cum.shape[0]), xp.asarray(k).astype(int)]
     return cum[np.arange(cum.shape[0]), np.asarray(k, np.int64)]

@@ -6,7 +6,8 @@ import pytest
 
 from hepsimlib.likelihood import coincidence as C
 
-pytest.importorskip("scipy")
+needs_scipy = pytest.mark.skipif(__import__("importlib").util.find_spec("scipy") is None,
+                                 reason="the NumPy path needs SciPy")
 
 
 def enumerate_dist(p):
@@ -18,6 +19,7 @@ def enumerate_dist(p):
     return out
 
 
+@needs_scipy
 def test_matches_enumeration():
     p = np.random.default_rng(0).random((5, 6))
     np.testing.assert_allclose(C.poisson_binomial(p), enumerate_dist(p), atol=1e-14)
@@ -29,6 +31,7 @@ def test_matches_enumeration():
     np.testing.assert_allclose(C.p_at_least_k(p, k), want, atol=1e-14)
 
 
+@needs_scipy
 def test_certain_and_impossible_elements():
     p = np.array([[1.0, 0.0, 1.0, 0.0]])
     assert C.p_at_least_k(p, [2])[0] == 1.0 and C.p_at_least_k(p, [3])[0] == 0.0
@@ -41,7 +44,7 @@ def test_jax_matches_numpy(x64, dtype):
     k = np.array([0, 1, 2, 3, 4, 5, 3])
     got = x64.jit(C.p_at_least_k)(jnp.asarray(p), jnp.asarray(k))
     assert got.dtype == dtype
-    np.testing.assert_allclose(np.asarray(got), C.p_at_least_k(p.astype(np.float64), k),
-                               atol=1e-6 if dtype == np.float32 else 1e-14)
+    want = [enumerate_dist(p.astype(np.float64))[i, k[i]:].sum() for i in range(len(k))]
+    np.testing.assert_allclose(np.asarray(got), want, atol=1e-6 if dtype == np.float32 else 1e-14)
     dist = C.poisson_binomial(jnp.asarray(p))
     np.testing.assert_allclose(np.asarray(dist.sum(1)), 1.0, atol=1e-6 if dtype == np.float32 else 1e-14)
