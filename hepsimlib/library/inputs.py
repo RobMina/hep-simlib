@@ -174,8 +174,9 @@ def fetch(obj, root, source_dir=None, base_url=None, execute=False):
     return results
 
 
-def main(argv=None, prog=None):
-    ap = argparse.ArgumentParser(prog=prog, description=__doc__.split("\n\n")[0])
+def main(argv=None, prog=None, description=None):
+    """The command line; an experiment wraps it with its own ``prog`` and ``description``."""
+    ap = argparse.ArgumentParser(prog=prog, description=description or __doc__.split("\n\n")[0])
     commands = ap.add_subparsers(dest="command", required=True)
     inv = commands.add_parser("inventory", help="hash explicit sources; writes no input copies")
     inv.add_argument("--spec", required=True)
