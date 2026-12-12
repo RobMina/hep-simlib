@@ -10,12 +10,17 @@ Three hashes, each with one definition used by every library:
 
 Canonical JSON is ``json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)``. Standard library and
 NumPy only.
+
+The fingerprint of a setup held in memory (nested containers, pandas, JAX arrays), ``content_fingerprint``, and
+``freeze_arrays`` are defined in :mod:`hepsimlib.library.fingerprint` and re-exported here.
 """
 import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
+
+from .fingerprint import content_fingerprint, freeze_arrays  # noqa: F401
 
 HASH_LEN = 16           # short identifiers (a build configuration's digest)
 CHUNK = 1 << 20
