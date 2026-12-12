@@ -14,11 +14,11 @@ Freezing is a guard, not a security boundary: Python containers and pandas colum
 pre-existing writable aliases may still exist. Compare fingerprints around use to detect content changes. Equal-content
 host replacement is intentionally equivalent. Neither operation deep-copies data.
 
-Unknown types, dtypes (structured, datetime, nullable or categorical pandas columns), object arrays of anything but
+Unknown types, dtypes (structured, datetime, nullable numeric or categorical pandas columns), object arrays of anything but
 string labels, hidden ``__slots__`` state and cycles fail closed (TypeError, ValueError). Shared references are legal.
 
-Standard library and NumPy. pandas and JAX are used when the value holds their objects (neither is imported for
-them); validating the string labels of a NumPy object array imports pandas, and without pandas such an array fails
+Standard library and NumPy. pandas and JAX are used when the value holds their objects (neither is imported to check
+for them); validating the string labels of a NumPy object array imports pandas, and without pandas such an array fails
 closed (TypeError).
 """
 

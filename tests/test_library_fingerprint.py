@@ -21,6 +21,18 @@ except ImportError:   # the NumPy-only tests still run
 needs_pandas = pytest.mark.skipif(pd is None, reason="needs pandas (extra capture)")
 
 
+def _string_na_value():
+    try:
+        pd.StringDtype(storage="python", na_value=np.nan)
+    except (AttributeError, TypeError):
+        return False
+    return True
+
+
+needs_string_na_value = pytest.mark.skipif(pd is None or not _string_na_value(),
+                                           reason="needs pandas >= 2.3 (StringDtype na_value)")
+
+
 @dataclass
 class Geometry:
     center: np.ndarray
@@ -142,14 +154,13 @@ def test_series_and_multiindex_public_state_only():
     assert fingerprint(changed) != before
 
 
-@needs_pandas
 @pytest.mark.parametrize("array", [
     np.arange(12).reshape(3, 4), np.arange(20)[::3],
     np.asfortranarray(np.arange(12).reshape(3, 4)), np.array(2.5),
     np.empty((0, 3)), np.array(["µ", "a\x00b"], dtype="U3"),
     np.array([b"a", b"b"]), np.array([1 + 2j]),
-    np.array([["EX", "T1"], ["T2", "M"]], dtype=object),
-    np.array(["label", None, np.nan], dtype=object),
+    pytest.param(np.array([["EX", "T1"], ["T2", "M"]], dtype=object), marks=needs_pandas),
+    pytest.param(np.array(["label", None, np.nan], dtype=object), marks=needs_pandas),
 ])
 def test_array_storage_and_primitive_content(array):
     before = fingerprint(array)
@@ -250,7 +261,7 @@ def test_jax_small_cpu_array_identity_placement_and_no_host_copy(monkeypatch):
         array[0] = 4
 
 
-@needs_pandas
+@needs_string_na_value
 def test_pandas_primitive_string_dtype_and_missing_values():
     series = pd.Series(["EX", None, "T1"], dtype=pd.StringDtype(storage="python", na_value=np.nan))
     before = fingerprint(series)
@@ -301,7 +312,7 @@ def test_workers_do_not_change_the_digest(workers):
     assert fingerprint(value, workers=workers) == fingerprint(value, workers=4)
 
 
-@pytest.mark.parametrize("workers", [0, 33, 2.0, None])
+@pytest.mark.parametrize("workers", [0, 33, -1, True, 2.0, None])
 def test_workers_are_checked(workers):
     with pytest.raises(ValueError, match="workers"):
         fingerprint(1, workers=workers)
@@ -335,3 +346,37 @@ def test_object_arrays_need_pandas_and_fail_closed_without_it():
 def test_reexported_from_hashing():
     from hepsimlib.library import hashing
     assert hashing.content_fingerprint is fingerprint and hashing.freeze_arrays is freeze_arrays
+
+
+def test_parallel_leaves_rehash_writable_aliases_of_a_frozen_root():
+    data = np.arange(400_000, dtype=np.float64)
+    alias = data.view()
+    expected = fingerprint(data, workers=1)
+    assert fingerprint(data, workers=4) == expected
+    freeze_arrays(data)
+    alias[-1] = -1
+    assert fingerprint(data, workers=4) != expected
+    assert fingerprint(data, workers=4) == fingerprint(data, workers=1)
+
+
+def test_parallel_fails_closed():
+    cyclic = [np.arange(400_000)]
+    cyclic.append(cyclic)
+    with pytest.raises(ValueError, match="cycle"):
+        fingerprint(cyclic, workers=4)
+    with pytest.raises(TypeError, match="unsupported"):
+        fingerprint([np.arange(400_000), object()], workers=4)
+
+
+def test_parallel_device_identity_without_host_copy(monkeypatch):
+    jax = pytest.importorskip("jax")
+    array = jax.device_put(np.arange(3), jax.devices("cpu")[0])
+    value = {"host": np.arange(400_000), "device": array}
+    expected = fingerprint(value, workers=1)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("device-to-host copy requested")
+
+    monkeypatch.setattr(type(array), "__array__", forbidden)
+    monkeypatch.setattr(jax, "device_get", forbidden)
+    assert fingerprint(value, workers=4) == expected

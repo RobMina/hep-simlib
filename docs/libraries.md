@@ -138,8 +138,9 @@ carries its gaps openly and never invents provenance.
     last by identity and placement, never copied to the host). Fingerprint a setup before and after a run to prove it
     did not change; `freeze_arrays` marks its NumPy buffers read-only. A fingerprint of a value with JAX arrays is only
     valid in its process. pandas is needed for pandas values and for NumPy object arrays (string labels). The
-    digest is stable within one environment but not across Python, NumPy or pandas versions (it binds their type
-    and dtype details): a key recorded in another environment is a miss, never a match.
+    digest is stable within one environment but not guaranteed across Python, NumPy or pandas versions (it binds
+    their type and dtype details): a digest recorded in another environment may miss (forcing a rebuild) and must not
+    be relied on to match.
 - **Load checks** (`store.load`): a manifest is present and passes the schema; the arrays are exactly the declared
   ones, with the declared dtypes and shapes; the content hash matches; the stored axis edges agree with the
   manifest; every field of `expect` (name, version, a pinned content hash, the legacy schema) matches. Every problem
