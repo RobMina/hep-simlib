@@ -5,6 +5,8 @@ simulation step: response tables, shower libraries, donor pools, parametrisation
 Experiment packages keep their own libraries and build them on these pieces:
 
     hashing     canonical JSON, file sha256, array content hash, short digests
+    fingerprint content fingerprint and read-only freezing of an in-memory setup (nested containers, NumPy,
+                pandas, JAX), to prove a run did not change what it must not
     axes        Axis (key, unit, frame, edges, out-of-domain policy), Grid (row-major cells), NumPy/JAX bin lookup
     domain      OutOfDomain (loud refusal), DomainCounter (declared fallbacks and clips, counted)
     manifest    the manifest schema (provenance, split, seeds, dtype and RNG conventions, validation status)
@@ -19,7 +21,7 @@ NumPy and the standard library only; the ``*_jax`` helpers import JAX when they 
 differ between experiments (allowed subsystems, the device-float and cache variables, the release URL) come from
 the current :mod:`hepsimlib.profile`.
 """
-from . import axes, domain, dtypes, fidelity, hashing, manifest, provenance, registry, store  # noqa: F401
+from . import axes, domain, dtypes, fidelity, fingerprint, hashing, manifest, provenance, registry, store  # noqa: F401
 from .axes import Axis, Grid  # noqa: F401
 from .domain import DomainCounter, OutOfDomain  # noqa: F401
 from .registry import Registry  # noqa: F401
