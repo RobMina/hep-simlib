@@ -14,6 +14,9 @@ Experiment packages keep their own libraries and build them on these pieces:
     provenance  process-wide record of the libraries a run loaded, pinned or unpinned
     fidelity    the validation vocabulary: status levels, metrics, criteria declared before the held-out read,
                 validation records, and the bench performance entry
+    inputs      checksum-pinned input manifests: inventory, check, and an opt-in local or HTTPS fetch that never
+                overwrites and checks size and sha256 before a file appears (imported on use;
+                ``python3 -m hepsimlib.library.inputs``)
 
 NumPy and the standard library only; the ``*_jax`` helpers import JAX when they are called. The few settings that
 differ between experiments (allowed subsystems, the device-float and cache variables, the release URL) come from
