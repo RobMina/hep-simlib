@@ -18,6 +18,7 @@ without a template gives no default URL.
 import json
 import os
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,14 +103,20 @@ class Registry:
             if not download or not e.get("url"):
                 raise RegistryError(f"{key}: {p} is not in the cache" + ("" if e.get("url") else " and has no URL"))
             p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_name(p.name + ".part")
-            with urllib.request.urlopen(e["url"]) as r, open(tmp, "wb") as f:
-                for block in iter(lambda: r.read(1 << 20), b""):
-                    f.write(block)
-            if file_sha256(tmp) != e["sha256"]:
-                tmp.unlink()
-                raise RegistryError(f"{key}: the download from {e['url']} has another sha256 than the registry entry")
-            tmp.replace(p)
+            # A temporary name of this download's own, renamed into place once checked: processes that fetch the same
+            # file at once (test workers, jobs sharing a cache) each write their own copy, and the rename is atomic.
+            # (open with "x": the file gets the usual umask permissions, unlike a mkstemp file)
+            tmp = p.with_name(f"{p.name}.{os.getpid()}.{uuid.uuid4().hex[:12]}.part")
+            try:
+                with urllib.request.urlopen(e["url"]) as r, open(tmp, "xb") as f:
+                    for block in iter(lambda: r.read(1 << 20), b""):
+                        f.write(block)
+                if file_sha256(tmp) != e["sha256"]:
+                    raise RegistryError(f"{key}: the download from {e['url']} has another sha256 than the registry "
+                                        "entry")
+                tmp.replace(p)
+            finally:
+                tmp.unlink(missing_ok=True)
         if file_sha256(p) != e["sha256"]:
             raise RegistryError(f"{p}: sha256 differs from the registry entry {key}")
         return p

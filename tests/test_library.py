@@ -225,6 +225,43 @@ def test_registry_fetch_find_and_checks(tmp_path):
             "https://example.org/releases/lib-calo.response.run1-v2/f.npz"
 
 
+def test_registry_fetch_is_safe_against_a_concurrent_fetch(tmp_path, monkeypatch):
+    """Two fetches of one file at once (here: a second fetch while the first is downloading) both succeed and leave
+    one checked file and no temporary files in the cache."""
+    src = tmp_path / "release"
+    src.mkdir()
+    store.save(src / "toy_v1.npz", _arrays(), _fields())
+    reg = Registry(cache=tmp_path / "cache")
+    e = reg.entry(src / "toy_v1.npz", url=(src / "toy_v1.npz").as_uri())
+    reg.add("core.test.toy@1", e)
+    real = registry.urllib.request.urlopen
+    nested = []
+
+    class Reader:
+        def __init__(self, r):
+            self.r = r
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.r.close()
+
+        def read(self, n):
+            if not nested:                       # the other process: starts and finishes during this download
+                nested.append(reg.fetch("core.test.toy@1"))
+            return self.r.read(n)
+
+    monkeypatch.setattr(registry.urllib.request, "urlopen", lambda url: Reader(real(url)))
+    p = reg.fetch("core.test.toy@1")
+    assert nested == [p] and store.load(p).version == 1
+    assert sorted(f.name for f in (tmp_path / "cache").iterdir()) == ["toy_v1.npz"]
+    reg.add("core.test.bad@1", {**e, "name": "core.test.bad", "sha256": "0" * 64, "file": "bad.npz"})
+    with pytest.raises(registry.RegistryError, match="another sha256"):
+        reg.fetch("core.test.bad@1")             # a refused download leaves nothing behind
+    assert sorted(f.name for f in (tmp_path / "cache").iterdir()) == ["toy_v1.npz"]
+
+
 def test_registry_reads_the_tracker_response_layout(tmp_path):
     """A bare {id: {file, sha256, url}} mapping (trkfastsim.recoresp data/registry.json) reads unchanged."""
     path = tmp_path / "registry.json"
