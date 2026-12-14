@@ -235,7 +235,7 @@ def test_registry_fetch_is_safe_against_a_concurrent_fetch(tmp_path, monkeypatch
     e = reg.entry(src / "toy_v1.npz", url=(src / "toy_v1.npz").as_uri())
     reg.add("core.test.toy@1", e)
     real = registry.urllib.request.urlopen
-    nested = []
+    nested, started = [], []
 
     class Reader:
         def __init__(self, r):
@@ -248,7 +248,8 @@ def test_registry_fetch_is_safe_against_a_concurrent_fetch(tmp_path, monkeypatch
             self.r.close()
 
         def read(self, n):
-            if not nested:                       # the other process: starts and finishes during this download
+            if not started:                      # the other process: starts and finishes during this download
+                started.append(True)
                 nested.append(reg.fetch("core.test.toy@1"))
             return self.r.read(n)
 
