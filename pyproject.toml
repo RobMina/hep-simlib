@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
-jax = ["jax"]
+jax = ["jax>=0.6.2"]   # the floor CI tests (ci/requirements-floor.txt)
 capture = ["pandas", "uproot", "awkward"]
 validation = ["scipy"]
 likelihood = ["scipy"]

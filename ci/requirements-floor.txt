@@ -1,0 +1,6 @@
+# The oldest versions CI tests (the floor job, Python 3.10): the JAX floor of pyproject.toml (jax >= 0.6.2, the release
+# the DUNE fastsims pin) with a NumPy and SciPy of its time. Raise the floor here and in pyproject.toml together.
+jax==0.6.2
+jaxlib==0.6.2
+numpy==2.2.6
+scipy==1.15.3

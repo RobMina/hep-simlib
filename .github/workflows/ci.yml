@@ -34,6 +34,27 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python -m pytest -q
 
+  floor:
+    # The JAX floor of pyproject.toml (ci/requirements-floor.txt) on the oldest Python. Raise the floor in both files
+    # together if this job fails.
+    name: pytest (JAX floor, Python 3.10)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - name: Install (the floor versions, then the package)
+        run: |
+          python -m pip install -r ci/requirements-floor.txt
+          python -m pip install -c ci/requirements-floor.txt -e '.[test,capture,validation]'
+          python -c "import jax, numpy, scipy; print('jax', jax.__version__, 'numpy', numpy.__version__, 'scipy', scipy.__version__)"
+      - name: Test
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m pytest -q
+
   recorder:
     # Builds hepsimlib-recorder against conda-forge Geant4 11.3.2, records the toy slab module, then audits,
     # energy-accounts and converts the capture to a bank with hepsimlib.capture: the whole chain on real Geant4 output.
