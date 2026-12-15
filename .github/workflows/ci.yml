@@ -35,8 +35,10 @@ jobs:
         run: python -m pytest -q
 
   floor:
-    # The JAX floor of pyproject.toml (ci/requirements-floor.txt) on the oldest Python. Raise the floor in both files
-    # together if this job fails.
+    # The JAX floor of pyproject.toml (ci/requirements-floor.txt, also used as pip constraints, so pip fails if the two
+    # disagree) on the oldest Python. The floor is set by downstream pins (the DUNE fastsims run jax 0.6.2, the last
+    # release with Python 3.10 wheels): a failure here is fixed in the code or its tolerances, not by raising the floor.
+    # Today the Python 3.10 matrix leg resolves to the same versions; this job keeps the floor explicit.
     name: pytest (JAX floor, Python 3.10)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -48,7 +50,8 @@ jobs:
       - name: Install (the floor versions, then the package)
         run: |
           python -m pip install -r ci/requirements-floor.txt
-          python -m pip install -c ci/requirements-floor.txt -e '.[test,capture,validation]'
+          python -m pip install -c ci/requirements-floor.txt -e '.[jax,test,capture,validation]'
+          python -m pip check
           python -c "import jax, numpy, scipy; print('jax', jax.__version__, 'numpy', numpy.__version__, 'scipy', scipy.__version__)"
       - name: Test
         env:
