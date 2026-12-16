@@ -16,7 +16,7 @@ from .. import profile as _profile
 from .hashing import canonical_json, digest, is_hex
 
 SCHEMA = 1
-KINDS = ("binned", "pool", "parametric", "interpolation", "replay")
+KINDS = ("binned", "pool", "parametric", "interpolation", "replay", "transfer")
 STATUSES = ("bit-identical", "exact", "statistically equivalent", "tested, not closed", "not validated")
 COMPUTE_DTYPES = ("float32", "float64")
 
@@ -106,6 +106,9 @@ def _problems(m):
         out.append("version must be a positive integer")
     if m["kind"] not in KINDS:
         out.append(f"kind {m['kind']!r} is not one of {KINDS}")
+    elif m["kind"] == "transfer" and not any(isinstance(o, dict) and o.get("dtype") in ("bool", "|b1")
+                                               for o in m["outputs"] or []):
+        out.append("a transfer library needs a boolean output: the flag that the transfer reached its exit")
     if not is_hex(m["content_hash"]):
         out.append("content_hash must be 64 lower-case hex digits")
     for a in m["axes"]:

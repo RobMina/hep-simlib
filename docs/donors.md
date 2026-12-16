@@ -41,10 +41,31 @@ the metric is at least the squared key difference; `window_table` builds its sor
 `gather_rows_jax` does the same into a static capacity and counts the overflow. `frame(direction)` gives right-handed
 frames with z along each direction, for patterns stored in their incident frame.
 
+## Transfers
+
+A transfer library (manifest kind `transfer`) keeps, per donor, a component's entrance state and what came out: an
+exit flag (the passage reached the exit surface, or ended inside: absorbed, lost through a wall, turned back) and the
+exit state (position, momentum, time). A query is matched to donors in the entrance keys (`nearest_by_group`,
+`nearest_in_window_jax`) and gets one donor's whole outcome, so the exit quantities keep their correlations.
+
+When the component is symmetric under rotations about an axis, the entrance azimuth about that axis need not be a
+key:
+
+- `rotate_z(vectors, angle)` / `rotate_z_jax`: (N, 3) vectors rotated about the frame's z axis, per row.
+- `symmetric_transfer(vectors, donor_angle, query_angle, scalars, shifts)` / `symmetric_transfer_jax`: every
+  vector array of the donor's outcome turned by `query_angle - donor_angle`, and each scalar plus its shift (a time
+  offset, an energy difference between query and donor). Store each donor in its own entrance-azimuth frame at build
+  time (`rotate_z(v, -phi)`) and draw with `donor_angle` 0.
+
+The symmetry is an assumption of the caller, not of the library: name it in the manifest `assumptions` and test it
+(for example the exit rate and spectra in azimuth sectors, against the full transport). The device twins compute in
+the vectors' dtype, float32 or float64; the host functions in float64.
+
 ## Backends and reproducibility
 
-The `*_jax` twins (`cell_index_jax`, `cell_draw_jax`, `segment_searchsorted_jax`, `key_pool_jax`,
-`nearest_in_window_jax`, `gather_rows_jax`) need JAX with x64. With the same float64 uniforms they give the same
-donors as the host functions. Random numbers are drawn by the caller, so the draw order (one array per call, per
-group, or per batch key) stays the caller's. `segment_searchsorted_jax` runs its bisection steps in a `fori_loop`
-(fast to compile inside large fused programs) or unrolled (`unroll=True`); both give the same indices.
+The index `*_jax` twins (`cell_index_jax`, `cell_draw_jax`, `segment_searchsorted_jax`, `key_pool_jax`,
+`nearest_in_window_jax`, `gather_rows_jax`) need JAX with x64; `rotate_z_jax` and `symmetric_transfer_jax` do not. With
+the same float64 uniforms they give the same donors as the host functions. Random numbers are drawn by the caller, so
+the draw order (one array per call, per group, or per batch key) stays the caller's. `segment_searchsorted_jax` runs its
+bisection steps in a `fori_loop` (fast to compile inside large fused programs) or unrolled (`unroll=True`); both give
+the same indices.

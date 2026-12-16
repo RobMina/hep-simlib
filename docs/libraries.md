@@ -94,7 +94,7 @@ carries its gaps openly and never invents provenance.
 | `name` | `<subsystem>.<what>.<configuration>`, e.g. `calo.response.run1` |
 | `subsystem` | a lower-case identifier the profile allows (section 7) |
 | `version` | positive integer, raised on every change of content |
-| `kind` | `binned` (per-cell values or distributions), `pool` (per-cell donors drawn whole), `parametric` (fitted constants), `interpolation` (a curve or grid interpolated), `replay` (whole recorded interactions placed and replayed) |
+| `kind` | `binned` (per-cell values or distributions), `pool` (per-cell donors drawn whole), `parametric` (fitted constants), `interpolation` (a curve or grid interpolated), `replay` (whole recorded interactions placed and replayed), `transfer` (whole recorded passages through a component: per donor its entrance state and its exit state or no exit, drawn by nearest donor and placed at the query by a declared symmetry; needs a boolean exit-flag output, docs/donors.md) |
 | `description` | one paragraph: what question the library answers |
 | `axes` | the keys, as `Axis.describe()`: name, unit, frame, array, scale, policy, nbins, lo, hi |
 | `outputs` | what a lookup returns: name, unit, dtype, description (with the null answer) |

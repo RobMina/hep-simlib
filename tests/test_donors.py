@@ -318,3 +318,79 @@ def test_frame_is_right_handed_with_z_along_the_direction():
     for bad in (np.zeros((1, 3)), np.ones((2, 2)), np.array([[np.nan, 0, 1.0]])):
         with pytest.raises(ValueError):
             D.frame(bad)
+
+
+# ---- symmetric transfers ----------------------------------------------------------------------------------------
+
+def _rotate_loop(v, a):
+    out = []
+    for (x, y, z), t in zip(v, np.broadcast_to(a, (len(v),))):
+        m = np.array([[np.cos(t), -np.sin(t), 0.0], [np.sin(t), np.cos(t), 0.0], [0.0, 0.0, 1.0]])
+        out.append(m @ np.array([x, y, z]))
+    return np.array(out).reshape(len(v), 3)
+
+
+def test_rotate_z_against_matrix_and_invariants():
+    rng = np.random.default_rng(21)
+    v = rng.normal(size=(300, 3)) * 100
+    a = rng.uniform(-2 * np.pi, 2 * np.pi, 300)
+    r = D.rotate_z(v, a)
+    np.testing.assert_allclose(r, _rotate_loop(v, a), rtol=0, atol=1e-10)
+    np.testing.assert_array_equal(r[:, 2], v[:, 2])                                  # the axis component is kept
+    np.testing.assert_allclose(np.hypot(r[:, 0], r[:, 1]), np.hypot(v[:, 0], v[:, 1]), rtol=1e-13)
+    np.testing.assert_allclose(D.rotate_z(r, -a), v, rtol=0, atol=1e-10)              # inverse
+    np.testing.assert_allclose(D.rotate_z(v, 0.7), _rotate_loop(v, 0.7), rtol=0, atol=1e-10)   # scalar angle
+    np.testing.assert_allclose(D.rotate_z([[1.0, 0, 0]], np.pi / 2), [[0, 1.0, 0]], atol=1e-15)  # counter-clockwise
+    with pytest.raises(ValueError):
+        D.rotate_z(np.ones((3, 2)), 0.0)
+
+
+def test_symmetric_transfer_turns_donor_to_query_and_shifts():
+    rng = np.random.default_rng(22)
+    n = 200
+    entry = rng.normal(size=(n, 3))                                   # donor entrance positions
+    phi_d = np.arctan2(entry[:, 1], entry[:, 0])
+    out_x, out_p = rng.normal(size=(n, 3)), rng.normal(size=(n, 3))    # donor outcome, global-like frame
+    t, dt = rng.uniform(0, 100, n), rng.uniform(-5, 5, n)
+    phi_q = rng.uniform(-np.pi, np.pi, n)
+    (x, p), (t2,) = D.symmetric_transfer((out_x, out_p), phi_d, phi_q, (t,), (dt,))
+    np.testing.assert_allclose(x, D.rotate_z(out_x, phi_q - phi_d), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(p, D.rotate_z(out_p, phi_q - phi_d), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(t2, t + dt)
+    # stored in the entrance-azimuth frame, drawn with donor angle 0: the same placement
+    (xs, ps), _ = D.symmetric_transfer((D.rotate_z(out_x, -phi_d), D.rotate_z(out_p, -phi_d)), 0.0, phi_q)
+    np.testing.assert_allclose(xs, x, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(ps, p, rtol=0, atol=1e-12)
+    # the donor's own azimuth gives the donor back
+    (x0,), _ = D.symmetric_transfer((out_x,), phi_d, phi_d)
+    np.testing.assert_allclose(x0, out_x, rtol=0, atol=1e-12)
+    with pytest.raises(ValueError, match="shifts"):
+        D.symmetric_transfer((out_x,), 0.0, 0.0, (t,), ())
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_symmetric_transfer_jax_matches_numpy(dtype):
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp
+    previous = jax.config.read("jax_enable_x64")
+    jax.config.update("jax_enable_x64", dtype == np.float64)
+    try:
+        rng = np.random.default_rng(23)
+        n = 500
+        v = (rng.normal(size=(n, 3)) * 500).astype(dtype)
+        w = rng.normal(size=(n, 3)).astype(dtype)
+        t, dt = rng.uniform(0, 1000, n).astype(dtype), rng.uniform(-5, 5, n).astype(dtype)
+        a0, a1 = rng.uniform(-np.pi, np.pi, n).astype(dtype), rng.uniform(-np.pi, np.pi, n).astype(dtype)
+        (vn, wn), (tn,) = D.symmetric_transfer((v, w), a0, a1, (t,), (dt,))
+        (vj, wj), (tj,) = jax.jit(lambda *x: D.symmetric_transfer_jax(x[:2], x[2], x[3], (x[4],), (x[5],)))(
+            *(jnp.asarray(z) for z in (v, w, a0, a1, t, dt)))
+        assert vj.dtype == dtype and wj.dtype == dtype and tj.dtype == dtype
+        tol = dict(rtol=0, atol=2e-3 if dtype == np.float32 else 1e-9)                  # |v| up to ~2000 mm
+        np.testing.assert_allclose(np.asarray(vj), vn, **tol)
+        np.testing.assert_allclose(np.asarray(wj), wn, rtol=0, atol=5e-6 if dtype == np.float32 else 1e-12)
+        np.testing.assert_allclose(np.asarray(tj), tn, rtol=1e-6 if dtype == np.float32 else 1e-14)
+        rj = D.rotate_z_jax(jnp.asarray(v), jnp.asarray(a1))
+        np.testing.assert_allclose(np.asarray(rj), D.rotate_z(v, a1), **tol)
+        np.testing.assert_array_equal(np.asarray(vj)[:, 2], v[:, 2])
+    finally:
+        jax.config.update("jax_enable_x64", previous)
