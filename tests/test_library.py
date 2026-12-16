@@ -146,6 +146,8 @@ def test_manifest_schema_and_unrecorded_fields():
     flag = dict(name="exited", unit="1", dtype="bool", description="reached the exit surface")
     m = store.finalize(a, _fields(kind="transfer", outputs=[flag, dict(name="t", unit="ns", dtype="float64")]))
     assert m["kind"] == "transfer"
+    for spelling in ("|b1", "bool_", "?", "boolean"):
+        store.finalize(a, _fields(kind="transfer", outputs=[dict(flag, dtype=spelling)]))
     with pytest.raises(manifest.ManifestError, match="boolean output"):
         store.finalize(a, _fields(kind="transfer", outputs=[dict(name="t", unit="ns", dtype="float64")]))
     assert manifest.manifest_hash(m) == hashing.digest(m, None)

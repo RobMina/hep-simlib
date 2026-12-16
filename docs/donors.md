@@ -54,7 +54,8 @@ key:
 - `rotate_z(vectors, angle)` / `rotate_z_jax`: (N, 3) vectors rotated about the frame's z axis, per row.
 - `symmetric_transfer(vectors, donor_angle, query_angle, scalars, shifts)` / `symmetric_transfer_jax`: every
   vector array of the donor's outcome turned by `query_angle - donor_angle`, and each scalar plus its shift (a time
-  offset, an energy difference between query and donor). Store each donor in its own entrance-azimuth frame at build
+  offset, an energy difference between query and donor). Vectors are not rescaled: keeping a momentum consistent with a
+  shifted energy is the caller's. Store each donor in its own entrance-azimuth frame at build
   time (`rotate_z(v, -phi)`) and draw with `donor_angle` 0.
 
 The symmetry is an assumption of the caller, not of the library: name it in the manifest `assumptions` and test it
@@ -64,8 +65,8 @@ the vectors' dtype, float32 or float64; the host functions in float64.
 ## Backends and reproducibility
 
 The index `*_jax` twins (`cell_index_jax`, `cell_draw_jax`, `segment_searchsorted_jax`, `key_pool_jax`,
-`nearest_in_window_jax`, `gather_rows_jax`) need JAX with x64; `rotate_z_jax` and `symmetric_transfer_jax` do not. With
-the same float64 uniforms they give the same donors as the host functions. Random numbers are drawn by the caller, so
-the draw order (one array per call, per group, or per batch key) stays the caller's. `segment_searchsorted_jax` runs its
-bisection steps in a `fori_loop` (fast to compile inside large fused programs) or unrolled (`unroll=True`); both give
-the same indices.
+`nearest_in_window_jax`, `gather_rows_jax`) need JAX with x64, and with the same float64 uniforms they give the same
+donors as the host functions. `rotate_z_jax` and `symmetric_transfer_jax` need no x64 and refuse integer inputs. Random
+numbers are drawn by the caller, so the draw order (one array per call, per group, or per batch key) stays the caller's.
+`segment_searchsorted_jax` runs its bisection steps in a `fori_loop` (fast to compile inside large fused programs) or
+unrolled (`unroll=True`); both give the same indices.

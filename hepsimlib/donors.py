@@ -8,11 +8,11 @@ simulation's calorimeter shower libraries (whole-shower binned draws and nearest
 Host side (NumPy): ``cell_index`` (closed upper edge), ``occupied_cells``, ``nearest_cell``, ``cell_draw``,
 ``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``gather_rows``, ``frame``, ``rotate_z`` and
 ``symmetric_transfer``. Device side (JAX, imported inside each function): ``cell_index_jax``, ``cell_draw_jax``,
-``segment_searchsorted_jax``, ``key_pool_jax``, ``nearest_in_window_jax``, ``gather_rows_jax``, ``rotate_z_jax`` and
-``symmetric_transfer_jax``; with the same float64 uniforms they draw the same donors as the host. Draw indices are
-int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What the groups, cells, keys and distances
-mean, and how a donor's pattern is placed at the query, stay with the caller (``symmetric_transfer`` places it by a
-rotation the caller declares).
+``segment_searchsorted_jax``, ``key_pool_jax``, ``nearest_in_window_jax`` and ``gather_rows_jax`` (with the same float64
+uniforms they draw the same donors as the host), ``rotate_z_jax`` and ``symmetric_transfer_jax`` (in the vectors'
+floating dtype). Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What the
+groups, cells, keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller
+(``symmetric_transfer`` places it by a rotation the caller declares).
 """
 from __future__ import annotations
 
@@ -224,7 +224,8 @@ def symmetric_transfer(vectors, donor_angle, query_angle, scalars=(), shifts=())
     the symmetry axis; each is rotated by ``query_angle - donor_angle`` about z, so a donor stored in its own
     entrance-azimuth frame (``donor_angle`` 0, see :func:`rotate_z` with minus the entrance azimuth) is turned to the
     query's. ``scalars`` and ``shifts``: sequences of equal length; each scalar array gets its shift added (a time
-    offset, an energy difference between the query and the donor). Returns (tuple of rotated vectors, tuple of
+    offset, an energy difference between the query and the donor; the vectors are not rescaled, so keeping a momentum
+    consistent with a shifted energy is the caller's). Returns (tuple of rotated vectors, tuple of
     shifted scalars). The symmetry is the caller's assumption: declare it in the library manifest ``assumptions``
     and test it (docs/donors.md)."""
     if len(scalars) != len(shifts):
@@ -354,9 +355,21 @@ def gather_rows_jax(offsets, donor, capacity):
     return row, src, valid, d, jnp.maximum(total - capacity, 0)
 
 
-def rotate_z_jax(vectors, angle):
-    """:func:`rotate_z` on device arrays, in the vectors' floating dtype (float32 or float64)."""
+def _vectors_jax(v):
     import jax.numpy as jnp
+    v = jnp.asarray(v)
+    if v.ndim != 2 or v.shape[1] != 3:
+        raise ValueError(f"vectors must have shape (N, 3), not {v.shape}")
+    if not jnp.issubdtype(v.dtype, jnp.floating):
+        raise TypeError(f"vectors must be floating (float32 or float64), not {v.dtype}")
+    return v
+
+
+def rotate_z_jax(vectors, angle):
+    """:func:`rotate_z` on device arrays, in the vectors' floating dtype (float32 or float64; integer vectors are
+    refused rather than rotated in integers)."""
+    import jax.numpy as jnp
+    vectors = _vectors_jax(vectors)
     a = jnp.broadcast_to(jnp.asarray(angle, vectors.dtype), vectors.shape[:1])
     c, s = jnp.cos(a), jnp.sin(a)
     return jnp.stack((c * vectors[:, 0] - s * vectors[:, 1], s * vectors[:, 0] + c * vectors[:, 1], vectors[:, 2]),
@@ -369,8 +382,11 @@ def symmetric_transfer_jax(vectors, donor_angle, query_angle, scalars=(), shifts
     import jax.numpy as jnp
     if len(scalars) != len(shifts):
         raise ValueError(f"{len(scalars)} scalars but {len(shifts)} shifts")
+    for x in scalars:
+        if not jnp.issubdtype(jnp.asarray(x).dtype, jnp.floating):
+            raise TypeError(f"scalars must be floating (float32 or float64), not {jnp.asarray(x).dtype}")
     out_v = []
-    for v in vectors:
+    for v in map(_vectors_jax, vectors):
         turn = jnp.asarray(query_angle, v.dtype) - jnp.asarray(donor_angle, v.dtype)
         out_v.append(rotate_z_jax(v, turn))
-    return tuple(out_v), tuple(x + jnp.asarray(d, x.dtype) for x, d in zip(scalars, shifts))
+    return tuple(out_v), tuple(jnp.asarray(x) + jnp.asarray(d, jnp.asarray(x).dtype) for x, d in zip(scalars, shifts))

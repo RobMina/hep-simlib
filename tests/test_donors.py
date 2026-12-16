@@ -392,5 +392,15 @@ def test_symmetric_transfer_jax_matches_numpy(dtype):
         rj = D.rotate_z_jax(jnp.asarray(v), jnp.asarray(a1))
         np.testing.assert_allclose(np.asarray(rj), D.rotate_z(v, a1), **tol)
         np.testing.assert_array_equal(np.asarray(vj)[:, 2], v[:, 2])
+        rs = D.rotate_z_jax(jnp.asarray(v), dtype(0.7))                                  # one angle for every row
+        np.testing.assert_allclose(np.asarray(rs), D.rotate_z(v, 0.7), **tol)
+        with pytest.raises(TypeError, match="floating"):
+            D.rotate_z_jax(jnp.asarray(v.astype(np.int32)), 0.7)
+        with pytest.raises(TypeError, match="floating"):
+            D.symmetric_transfer_jax((jnp.asarray(v),), 0.0, 0.7, (jnp.arange(n),), (jnp.asarray(dt),))
+        with pytest.raises(ValueError, match="shape"):
+            D.rotate_z_jax(jnp.asarray(v[0]), 0.7)
+        with pytest.raises(ValueError, match="shifts"):
+            D.symmetric_transfer_jax((jnp.asarray(v),), 0.0, 0.7, (jnp.asarray(t),), ())
     finally:
         jax.config.update("jax_enable_x64", previous)
