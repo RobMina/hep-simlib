@@ -27,18 +27,28 @@ CASES = [dict(), dict(mu_logq=np.log(3.0)), dict(mu_logq=np.log(40.0), walk=-0.5
          dict(mu_t=8.0, log_sigma_t=np.log(3.0)), dict(log_threshold=np.log(30.0))]
 
 
-def _miss_score(pred, sel):
-    """d log P(miss) in the five predictors (analytic) and the log threshold (central difference)."""
+def _miss_parts(pred, sel):
+    """P(miss), d log P(miss) in the five predictors (analytic) and D = d P(miss) / d log_threshold (four-point
+    Richardson difference)."""
     nll, g = L.censored_nll(pred, sel, False, grad=True)
-    h = 1e-6
-    up = L.censored_nll(pred, sel._replace(log_threshold=sel.log_threshold + h), False)
-    dn = L.censored_nll(pred, sel._replace(log_threshold=sel.log_threshold - h), False)
-    return float(np.exp(-nll)), -np.r_[np.ravel(g), (up - dn) / (2 * h)]
+
+    def pm(dl):
+        return float(np.exp(-L.censored_nll(pred, sel._replace(log_threshold=sel.log_threshold + dl), False)))
+    h = 1e-3
+    D = (8 * (pm(h) - pm(-h)) - (pm(2 * h) - pm(-2 * h))) / (12 * h)
+    return float(np.exp(-nll)), -np.ravel(g), D
+
+
+def _scores(pred, sel):
+    """Score vectors (predictors, log_threshold) of a selected pulse (predictor part per point, see below) and of a
+    miss: the threshold score is that of the detection outcome, -D / P(seen) when seen, D / P(miss) on a miss."""
+    pm, s_miss, D = _miss_parts(pred, sel)
+    return pm, np.r_[s_miss, D / pm], -D / (1 - pm)
 
 
 def _direct_information(pred, sel, n=160):
     """Seen part: Gauss-Legendre in (log q, t) over the selected region of density x score score^T, with the density
-    and score from censored_nll itself; silent part: P(miss) times the outer product of the miss score."""
+    and predictor scores from censored_nll itself; silent part: P(miss) times the outer product of the miss score."""
     sq = np.exp(pred.log_sigma_q)
     x, w = np.polynomial.legendre.leggauss(n)
     a, b = sel.log_threshold, max(sel.log_threshold, pred.mu_logq) + 12 * sq
@@ -50,9 +60,9 @@ def _direct_information(pred, sel, n=160):
     pr = L.CrossingPrediction(*(np.full(m, v) for v in pred))
     sl = L.Selection(*(np.full(m, v) for v in sel))
     nll, g = L.censored_nll(pr, sl, np.ones(m, bool), LQ.ravel(), TT.ravel(), grad=True)
-    s = np.c_[-g, np.zeros(m)]
+    pm, sm, s_thr_seen = _scores(pred, sel)
+    s = np.c_[-g, np.full(m, s_thr_seen)]
     info = np.einsum("n,ni,nj->ij", W * np.exp(-nll), s, s)
-    pm, sm = _miss_score(pred, sel)
     return info + pm * np.outer(sm, sm), pm
 
 
@@ -63,9 +73,16 @@ def test_censored_information_matches_direct_quadrature(case):
     ref, pm = _direct_information(pred, sel)
     assert got.shape == (6, 6)
     assert abs(float(p_seen) + pm - 1) < 1e-10
-    scale = np.sqrt(np.outer(np.diag(ref), np.diag(ref))) + 1e-12
-    np.testing.assert_allclose(got / scale, ref / scale, atol=2e-7)
-    assert np.all(np.linalg.eigvalsh(got) > -1e-10)
+    # predictor block in the reference's units; the threshold row as correlations (its scale is a difference
+    # quotient in the reference) and its diagonal to the difference's accuracy
+    scale = np.sqrt(np.outer(np.diag(ref), np.diag(ref)))[:5, :5]
+    np.testing.assert_allclose(got[:5, :5] / scale, ref[:5, :5] / scale, atol=2e-7)
+    if ref[5, 5] > 0:
+        cg = got / np.sqrt(np.outer(np.diag(got), np.diag(got)))
+        cr = ref / np.sqrt(np.outer(np.diag(ref), np.diag(ref)))
+        np.testing.assert_allclose(cg[5], cr[5], atol=1e-6)
+        np.testing.assert_allclose(got[5, 5], ref[5, 5], rtol=1e-4)
+    assert np.all(np.linalg.eigvalsh(got) > -1e-10 * np.abs(got).max())
 
 
 def test_censored_information_uncensored_limit():
@@ -97,8 +114,8 @@ def test_censored_information_monte_carlo_and_batch():
     pr = L.CrossingPrediction(*(np.full(n, v) for v in pred))
     sl = L.Selection(*(np.full(n, v) for v in sel))
     _, g = L.censored_nll(pr, sl, seen, np.where(seen, lq, np.nan), np.where(seen, t, np.nan), grad=True)
-    _, sm = _miss_score(pred, sel)
-    s = np.where(seen[:, None], np.c_[-g, np.zeros(n)], sm[None, :])
+    _, sm, s_thr_seen = _scores(pred, sel)
+    s = np.where(seen[:, None], np.c_[-g, np.full(n, s_thr_seen)], sm[None, :])
     mean, err = s.mean(0), s.std(0) / np.sqrt(n)
     assert np.all(np.abs(mean) < 5 * err + 1e-12)
     ss = np.einsum("ni,nj->nij", s, s)
@@ -134,7 +151,7 @@ def test_spe_spectrum_counts_and_peaks():
     c = 0.5 * (edges[1:] + edges[:-1])
     for k in (1, 2, 3):
         sel = (c > k - 0.5) & (c < k + 0.5)
-        assert abs(mu[sel].sum() / 1e5 - float(L.borel_pmf(k, lam))) < 1e-6
+        assert abs(mu[sel].sum() / 1e5 - float(L.borel_pmf(k, lam))) < 5e-5    # neighbouring peaks' 4.5-sigma tails
     # broadcasting over a batch of gains
     batch = L.spe_spectrum(edges, 1e5, np.array([0.9, 1.0, 1.1]), 0.0, 0.1, 0.05, lam)
     assert batch.shape == (3, 640)
@@ -161,7 +178,7 @@ def test_spectra_jax_twin_and_gradients(dtype, x64):
     e_spe = np.linspace(0.35, 6.0, 114)
     e_del = np.linspace(150.0, 2000.0, 38)
     taus = np.array([5.0, 50.0])
-    p0 = np.array([1.0, 0.02, 0.12, 0.08, 0.06, 1e-3, 0.1])
+    p0 = np.array([1.0, 0.02, 0.12, 0.08, 0.06, 1.0, 0.1])      # p0[5]: dark rate in 1e-3 / ns
     w = np.linspace(0.5, 1.5, 113)
     v = np.linspace(0.5, 1.5, 37)
 
@@ -169,7 +186,7 @@ def test_spectra_jax_twin_and_gradients(dtype, x64):
         return L.spe_spectrum(xp_edges, 3e4, p[0], p[1], p[2], p[3], p[4])
 
     def dly(p, xp_edges, xp_taus):
-        return L.delay_spectrum(xp_edges, 3e4, p[5], p[6], xp_taus)
+        return L.delay_spectrum(xp_edges, 3e4, 1e-3 * p[5], p[6], xp_taus)
 
     ref_s, ref_d = spe(p0, e_spe), dly(p0, e_del, taus)
     pj = jnp.asarray(p0, dtype)

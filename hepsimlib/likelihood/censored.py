@@ -235,8 +235,14 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     ``u = (log q - mu_logq) / sigma_q`` and ``w = (t - mu_t + walk (log q - logq_ref)) / sigma_t`` (independent
     standard normals) the seen score is a polynomial ``A(u) + B(u) w + C(u) w^2``, so the integral over the time window
     at fixed ``u`` is exact (moments of the standard normal); the integral over ``u >= a`` is a ``nodes``-point
-    Gauss-Legendre rule on ``[max(a, -12), 12]``. The selected density does not depend on the threshold, so its score
-    in ``log_threshold`` is zero; the threshold enters through ``P(miss)``.
+    Gauss-Legendre rule on ``[max(a, -12), 12]``.
+
+    The threshold moves the edge of the selected region, so the likelihood is not regular in it (a pulse just above a
+    hard cut pins the cut at rate 1/n). Its information here is that of the detection outcome alone: the threshold
+    changes ``P(miss)`` and not the shape of the selected density, so its score is ``D / P(miss)`` on a miss and
+    ``-D / P(seen)`` on a selected pulse, ``D = d P(miss) / d log_threshold``. This is the regular, conservative
+    measure (for a threshold that acts on a pulse amplitude smeared against the measured charge it is the whole of
+    it), and it keeps ``E[score] = 0``.
 
     Summed over crossings and chained to a fit's parameters (``J^T I J``), this is the Asimov Fisher matrix of the
     censored fit. ``return_p_seen``: also return the selection probability ``[...]``."""
@@ -277,20 +283,25 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     info = (outer(A, A, M[0]) + outer(A, B, M[1]) + outer(B, A, M[1])
             + outer(A, C, M[2]) + outer(C, A, M[2]) + outer(B, B, M[2])
             + outer(B, C, M[3]) + outer(C, B, M[3]) + outer(C, C, M[4]))
-    # silent: P(miss) (d log P(miss))^2; censored_nll's analytic gradient gives d(-log P(miss)) in the predictors
+    # silent: P(miss) (d log P(miss))^2 in the predictors; censored_nll's analytic gradient is -d log P(miss)
     pr = CrossingPrediction(mq, mt, lsq, lst, walk, ref)
     sl = Selection(lthr, lo, hi)
     nll, g = censored_nll(pr, sl, np.zeros(n, bool), grad=True)
     p_miss = np.exp(-nll)
+    p_seen = 1.0 - p_miss
+    s_miss = np.where((p_miss > 0)[:, None] & np.isfinite(g), -g, 0.0)
+    info[:, :5, :5] += p_miss[:, None, None] * s_miss[:, :, None] * s_miss[:, None, :]
+    # threshold: information of the detection outcome only (Bernoulli in D = d P(miss) / d log_threshold); see the
+    # docstring for why the support edge is left out
     pa = np.exp(-0.5 * np.clip(a, -CLIP, CLIP) ** 2 - LOG_SQRT_2PI)
     wl_a = (lo - mt + walk * (c + sq * a)) / st
     wh_a = (hi - mt + walk * (c + sq * a)) / st
-    dpm_dthr = pa * (ndtr(np.clip(wh_a, -CLIP, CLIP)) - ndtr(np.clip(wl_a, -CLIP, CLIP))) / sq
-    gm = np.zeros((n, P))
-    gm[:, :5] = g
-    gm[:, 5] = -dpm_dthr / np.maximum(p_miss, np.finfo(np.float64).tiny)
-    gm = np.where((p_miss > 0)[:, None] & np.isfinite(gm), gm, 0.0)               # a certain detection: no miss term
-    info = info + p_miss[:, None, None] * gm[:, :, None] * gm[:, None, :]
+    D = pa * (ndtr(np.clip(wh_a, -CLIP, CLIP)) - ndtr(np.clip(wl_a, -CLIP, CLIP))) / sq
+    tiny = np.finfo(np.float64).tiny
+    ok = (p_miss > tiny) & (p_seen > tiny)
+    info[:, :5, 5] = np.where(ok[:, None], D[:, None] * s_miss / np.maximum(p_seen, tiny)[:, None], 0.0)
+    info[:, 5, :5] = info[:, :5, 5]
+    info[:, 5, 5] = np.where(ok, D * D / np.maximum(p_miss * p_seen, tiny), 0.0)
     info = 0.5 * (info + np.swapaxes(info, 1, 2))
     info = info.reshape(shape + (P, P))
     if return_p_seen:
