@@ -1,0 +1,50 @@
+# Nightly (and on demand): the full Python matrix that pull-request CI (ci.yml) trims to Python 3.13 and the JAX floor.
+# - Python 3.10-3.14: the package with the test, capture and validation extras, and JAX where a wheel exists (the
+#   *_jax twin tests skip where it does not);
+# - JAX floor, Python 3.10: the floor pins (ci/requirements-floor.txt), as in ci.yml.
+name: nightly
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+jobs:
+  pytest:
+    name: nightly (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Python 3.10, python: "3.10"}
+          - {name: Python 3.11, python: "3.11"}
+          - {name: Python 3.12, python: "3.12"}
+          - {name: Python 3.13, python: "3.13"}
+          - {name: Python 3.14, python: "3.14"}
+          - {name: "JAX floor, Python 3.10", python: "3.10", floor: true}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        env:
+          FLOOR: ${{ matrix.floor || false }}
+        run: |
+          if [ "$FLOOR" = true ]; then
+            python -m pip install -r ci/requirements-floor.txt
+            python -m pip install -c ci/requirements-floor.txt -e '.[jax,test,capture,validation]'
+            python -m pip check
+          else
+            python -m pip install -e '.[test,capture,validation]'
+            python -m pip install jax || echo "no JAX wheel for this Python; the JAX twin tests are skipped"
+          fi
+      - name: Test
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m pytest -q
