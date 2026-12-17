@@ -40,6 +40,7 @@ jobs:
             python -m pip install -r ci/requirements-floor.txt
             python -m pip install -c ci/requirements-floor.txt -e '.[jax,test,capture,validation]'
             python -m pip check
+            python -c "import jax, numpy, scipy; print('jax', jax.__version__, 'numpy', numpy.__version__, 'scipy', scipy.__version__)"
           else
             python -m pip install -e '.[test,capture,validation]'
             python -m pip install jax || echo "no JAX wheel for this Python; the JAX twin tests are skipped"

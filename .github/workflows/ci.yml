@@ -36,7 +36,7 @@ jobs:
     # The JAX floor of pyproject.toml (ci/requirements-floor.txt, also used as pip constraints, so pip fails if the two
     # disagree) on the oldest Python. The floor is set by downstream pins (the DUNE fastsims run jax 0.6.2, the last
     # release with Python 3.10 wheels): a failure here is fixed in the code or its tolerances, not by raising the floor.
-    # Today the Python 3.10 matrix leg resolves to the same versions; this job keeps the floor explicit.
+    # Today the nightly Python 3.10 leg resolves to the same versions; this job keeps the floor explicit.
     name: pytest (JAX floor, Python 3.10)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
