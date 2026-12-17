@@ -6,11 +6,13 @@ group when its own is empty, draws a donor row and gathers that donor's pattern 
 simulation's calorimeter shower libraries (whole-shower binned draws and nearest-donor selection).
 
 Host side (NumPy): ``cell_index`` (closed upper edge), ``occupied_cells``, ``nearest_cell``, ``cell_draw``,
-``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``gather_rows`` and ``frame``. Device side
-(JAX, imported inside each function): ``cell_index_jax``, ``cell_draw_jax``, ``segment_searchsorted_jax``,
-``key_pool_jax``, ``nearest_in_window_jax`` and ``gather_rows_jax``; with the same float64 uniforms they draw the same
-donors as the host. Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What
-the groups, cells, keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller.
+``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``gather_rows``, ``frame``, ``rotate_z`` and
+``symmetric_transfer``. Device side (JAX, imported inside each function): ``cell_index_jax``, ``cell_draw_jax``,
+``segment_searchsorted_jax``, ``key_pool_jax``, ``nearest_in_window_jax`` and ``gather_rows_jax`` (with the same float64
+uniforms they draw the same donors as the host), ``rotate_z_jax`` and ``symmetric_transfer_jax`` (in the vectors'
+floating dtype). Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What the
+groups, cells, keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller
+(``symmetric_transfer`` places it by a rotation the caller declares).
 """
 from __future__ import annotations
 
@@ -197,6 +199,42 @@ def frame(direction):
     return np.stack((x, y, z), axis=2)
 
 
+# ---- symmetric transfers (NumPy) --------------------------------------------------------------------------------
+
+def _vectors(v):
+    v = np.asarray(v, dtype=float)
+    if v.ndim != 2 or v.shape[1] != 3:
+        raise ValueError(f"vectors must have shape (N, 3), not {v.shape}")
+    return v
+
+
+def rotate_z(vectors, angle):
+    """Rotate 3-vectors (N, 3) about the frame's z axis by ``angle`` [rad] per row (broadcast), counter-clockwise
+    seen from +z. Positions about an axis through the origin and directions or momenta alike; float64."""
+    v = _vectors(vectors)
+    a = np.broadcast_to(np.asarray(angle, dtype=float), (v.shape[0],))
+    c, s = np.cos(a), np.sin(a)
+    return np.stack((c * v[:, 0] - s * v[:, 1], s * v[:, 0] + c * v[:, 1], v[:, 2]), axis=1)
+
+
+def symmetric_transfer(vectors, donor_angle, query_angle, scalars=(), shifts=()):
+    """Place a donor's recorded outcome at a query related to the donor's entrance by a rotation about z.
+
+    ``vectors``: a sequence of (N, 3) arrays of the donor outcome (exit position, momentum, ...) in a frame whose z is
+    the symmetry axis; each is rotated by ``query_angle - donor_angle`` about z, so a donor stored in its own
+    entrance-azimuth frame (``donor_angle`` 0, see :func:`rotate_z` with minus the entrance azimuth) is turned to the
+    query's. ``scalars`` and ``shifts``: sequences of equal length; each scalar array gets its shift added (a time
+    offset, an energy difference between the query and the donor; the vectors are not rescaled, so keeping a momentum
+    consistent with a shifted energy is the caller's). Returns (tuple of rotated vectors, tuple of
+    shifted scalars). The symmetry is the caller's assumption: declare it in the library manifest ``assumptions``
+    and test it (docs/donors.md)."""
+    if len(scalars) != len(shifts):
+        raise ValueError(f"{len(scalars)} scalars but {len(shifts)} shifts")
+    turn = np.asarray(query_angle, dtype=float) - np.asarray(donor_angle, dtype=float)
+    return (tuple(rotate_z(v, turn) for v in vectors),
+            tuple(np.asarray(x, dtype=float) + np.asarray(d, dtype=float) for x, d in zip(scalars, shifts)))
+
+
 # ---- JAX twins --------------------------------------------------------------------------------------------------
 
 def cell_index_jax(edges, values):
@@ -315,3 +353,40 @@ def gather_rows_jax(offsets, donor, capacity):
     src = offsets[d[row]] + i - (end[row] - length[row])
     src = jnp.where(valid, src, 0)
     return row, src, valid, d, jnp.maximum(total - capacity, 0)
+
+
+def _vectors_jax(v):
+    import jax.numpy as jnp
+    v = jnp.asarray(v)
+    if v.ndim != 2 or v.shape[1] != 3:
+        raise ValueError(f"vectors must have shape (N, 3), not {v.shape}")
+    if not jnp.issubdtype(v.dtype, jnp.floating):
+        raise TypeError(f"vectors must be floating (float32 or float64), not {v.dtype}")
+    return v
+
+
+def rotate_z_jax(vectors, angle):
+    """:func:`rotate_z` on device arrays, in the vectors' floating dtype (float32 or float64; integer vectors are
+    refused rather than rotated in integers)."""
+    import jax.numpy as jnp
+    vectors = _vectors_jax(vectors)
+    a = jnp.broadcast_to(jnp.asarray(angle, vectors.dtype), vectors.shape[:1])
+    c, s = jnp.cos(a), jnp.sin(a)
+    return jnp.stack((c * vectors[:, 0] - s * vectors[:, 1], s * vectors[:, 0] + c * vectors[:, 1], vectors[:, 2]),
+                     axis=1)
+
+
+def symmetric_transfer_jax(vectors, donor_angle, query_angle, scalars=(), shifts=()):
+    """:func:`symmetric_transfer` on device arrays: each vector array in its own floating dtype, the turn angle
+    computed in that dtype; each scalar plus its shift in the scalar's dtype."""
+    import jax.numpy as jnp
+    if len(scalars) != len(shifts):
+        raise ValueError(f"{len(scalars)} scalars but {len(shifts)} shifts")
+    for x in scalars:
+        if not jnp.issubdtype(jnp.asarray(x).dtype, jnp.floating):
+            raise TypeError(f"scalars must be floating (float32 or float64), not {jnp.asarray(x).dtype}")
+    out_v = []
+    for v in map(_vectors_jax, vectors):
+        turn = jnp.asarray(query_angle, v.dtype) - jnp.asarray(donor_angle, v.dtype)
+        out_v.append(rotate_z_jax(v, turn))
+    return tuple(out_v), tuple(jnp.asarray(x) + jnp.asarray(d, jnp.asarray(x).dtype) for x, d in zip(scalars, shifts))
