@@ -1,12 +1,15 @@
-# Builds the recorder image whenever the recorder or its definition changes; the build's %test records the toy module
-# inside the finished image. Root on the runner (Ubuntu 24.04 restricts unprivileged user namespaces).
+# Builds the recorder image nightly, on demand and after a push to main that changes the recorder or its definition;
+# the build's %test records the toy module inside the finished image. Root on the runner (Ubuntu 24.04 restricts
+# unprivileged user namespaces). It is not a pull-request job, since the build can take longer than the 15 minutes a
+# pull-request job gets: a pull request that changes recorder/, cpp/ or this file should get a manual run on its
+# branch before merge (Actions > image > Run workflow, or `gh workflow run image.yml --ref <branch>`).
 name: image
 on:
   push:
     branches: [main]
     paths: ["recorder/**", "cpp/**", ".github/workflows/image.yml"]
-  pull_request:
-    paths: ["recorder/**", "cpp/**", ".github/workflows/image.yml"]
+  schedule:
+    - cron: "47 4 * * *"
   workflow_dispatch:
 permissions:
   contents: read

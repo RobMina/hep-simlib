@@ -217,5 +217,8 @@ All synthetic, offline, in float32 and float64 where a dtype enters, NumPy-only 
 | likelihood | detection probability equals the direct Poisson sum and is stable at `mu` from 1e-6 to 1e4; censored probabilities integrate to 1 (seen density + miss); analytic gradients match FD to 1e-7 (f64); the order-statistic CDF matches a Monte Carlo of sampled arrivals; the expected gradient is zero at truth |
 | expected | interpolation reproduces the nodes and is linear between them; the policy at the edges; counts and binned times equal the mean of sampled photons in a toy detector (closure); float32 and float64 agree; FD of position, yield and channel-scale gradients |
 
-CI runs the suites on Python 3.10-3.14 with JAX where a wheel exists. Each PR also runs them in float32 and
-float64 in a container with JAX.
+CI runs the suites on Python 3.13 and at the JAX floor on every pull request, and on Python 3.10-3.14 nightly, with
+JAX where a wheel exists; the tests themselves cover float32 and float64. The `recorder` job of every pull request
+also builds the Geant4 recorder against conda-forge Geant4 11.3.2 and runs the capture chain, the A3 and A4 pilots and
+`tests/test_cpp_bank.py`. The Apptainer image (`.github/workflows/image.yml`, whose `%test` records the toy module)
+is built nightly and on demand, not per pull request.

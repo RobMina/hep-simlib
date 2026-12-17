@@ -76,7 +76,7 @@ python -m pytest -q
 ```
 
 The tests are offline and synthetic. CI (`.github/workflows/ci.yml`) runs them on every push to main and every pull
-request, on Python 3.10 to 3.14.
+request on Python 3.13 and at the JAX floor; `.github/workflows/nightly.yml` runs them nightly on Python 3.10 to 3.14.
 
 JAX 0.6.2 or later for the `*_jax` helpers: CI also runs the tests at that floor (jax 0.6.2, NumPy 2.2.6, SciPy
 1.15.3 on Python 3.10, `ci/requirements-floor.txt`). hep-simlib is not on PyPI, so a project installs it from git at
