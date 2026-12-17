@@ -293,10 +293,12 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     info[:, :5, :5] += p_miss[:, None, None] * s_miss[:, :, None] * s_miss[:, None, :]
     # threshold: information of the detection outcome only (Bernoulli in D = d P(miss) / d log_threshold); see the
     # docstring for why the support edge is left out
-    pa = np.exp(-0.5 * np.clip(a, -CLIP, CLIP) ** 2 - LOG_SQRT_2PI)
-    wl_a = (lo - mt + walk * (c + sq * a)) / st
-    wh_a = (hi - mt + walk * (c + sq * a)) / st
+    ac = np.clip(a, -CLIP, CLIP)                                                  # no threshold: a = -inf
+    pa = np.exp(-0.5 * ac ** 2 - LOG_SQRT_2PI)
+    wl_a = (lo - mt + walk * (c + sq * ac)) / st
+    wh_a = (hi - mt + walk * (c + sq * ac)) / st
     D = pa * (ndtr(np.clip(wh_a, -CLIP, CLIP)) - ndtr(np.clip(wl_a, -CLIP, CLIP))) / sq
+    D = np.where(np.isfinite(D), D, 0.0)
     tiny = np.finfo(np.float64).tiny
     ok = (p_miss > tiny) & (p_seen > tiny)
     info[:, :5, 5] = np.where(ok[:, None], D[:, None] * s_miss / np.maximum(p_seen, tiny)[:, None], 0.0)
