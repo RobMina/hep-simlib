@@ -26,6 +26,9 @@ The value runs in NumPy (float64, SciPy) or JAX (the input dtype, differentiable
 analytic gradient with respect to the five predictors, ``[n, 5]`` in the order of :class:`CrossingPrediction`. It
 comes from the closed-form derivatives of the bivariate normal and is the exact derivative of the value. The
 caller chains it to its own parameters, for example per-channel gains on ``mu_logq`` and offsets on ``mu_t``.
+
+:func:`censored_information` is the expected (Fisher) information of one crossing in the five predictors and the log
+threshold, ``E[score score^T]`` under the model itself: the information an Asimov forecast chains to its parameters.
 """
 from typing import NamedTuple
 
@@ -203,3 +206,93 @@ def p_selected(pred, sel):
     _, (mq, mt, lsq, lst, walk, ref), (lthr, lo, hi), _, _, _ = _prepare(pred, sel, False, np.nan, np.nan)
     p_miss, _ = _miss_parts(b, mq, mt, xp.exp(lsq), xp.exp(lst), walk, ref, lthr, lo, hi)
     return 1 - p_miss
+
+
+INFO_PARAMETERS = PREDICTORS + ("log_threshold",)
+_INFO_GL = {}
+
+
+def _std_moments(lo, hi):
+    """``M_j = int_lo^hi phi(w) w^j dw``, j = 0..4, for a standard normal (NumPy; infinite bounds allowed)."""
+    from scipy.special import ndtr
+    lo, hi = np.clip(lo, -CLIP, CLIP), np.clip(hi, -CLIP, CLIP)
+    pl, ph = np.exp(-0.5 * lo * lo - LOG_SQRT_2PI), np.exp(-0.5 * hi * hi - LOG_SQRT_2PI)
+    m0 = ndtr(hi) - ndtr(lo)
+    m1 = pl - ph
+    m2 = m0 + lo * pl - hi * ph
+    m3 = 2 * m1 + lo ** 2 * pl - hi ** 2 * ph
+    m4 = 3 * m2 + lo ** 3 * pl - hi ** 3 * ph
+    return m0, m1, m2, m3, m4
+
+
+def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
+    """Expected (Fisher) information of the censored crossing likelihood, per crossing, in
+    ``INFO_PARAMETERS`` = (mu_logq, mu_t, log_sigma_q, log_sigma_t, walk, log_threshold): ``[..., 6, 6]`` (NumPy,
+    float64).
+
+    It is ``E[s s^T]`` with ``s`` the score of the observed outcome under the model: a selected pulse contributes
+    ``int_seen f s s^T`` over the selected region, a miss ``P(miss) (d log P(miss)) (d log P(miss))^T``. With
+    ``u = (log q - mu_logq) / sigma_q`` and ``w = (t - mu_t + walk (log q - logq_ref)) / sigma_t`` (independent
+    standard normals) the seen score is a polynomial ``A(u) + B(u) w + C(u) w^2``, so the integral over the time window
+    at fixed ``u`` is exact (moments of the standard normal); the integral over ``u >= a`` is a ``nodes``-point
+    Gauss-Legendre rule on ``[max(a, -12), 12]``. The selected density does not depend on the threshold, so its score
+    in ``log_threshold`` is zero; the threshold enters through ``P(miss)``.
+
+    Summed over crossings and chained to a fit's parameters (``J^T I J``), this is the Asimov Fisher matrix of the
+    censored fit. ``return_p_seen``: also return the selection probability ``[...]``."""
+    from scipy.special import ndtr
+    b, (mq, mt, lsq, lst, walk, ref), (lthr, lo, hi), _, _, _ = _prepare(pred, sel, False, np.nan, np.nan)
+    if b.jax:
+        raise ValueError("censored_information is NumPy only")
+    shape = mq.shape
+    mq, mt, lsq, lst, walk, ref, lthr, lo, hi = (np.ravel(v) for v in (mq, mt, lsq, lst, walk, ref, lthr, lo, hi))
+    sq, st = np.exp(lsq), np.exp(lst)
+    n = mq.size
+    a = (lthr - mq) / sq
+    if nodes not in _INFO_GL:
+        _INFO_GL[nodes] = np.polynomial.legendre.leggauss(nodes)
+    x, wgl = _INFO_GL[nodes]
+    u_lo = np.clip(a, -12.0, 12.0)
+    half = 0.5 * (12.0 - u_lo)
+    u = u_lo[:, None] + half[:, None] * (x[None, :] + 1.0)                       # [n, K]
+    wu = half[:, None] * wgl[None, :] * np.exp(-0.5 * u * u - LOG_SQRT_2PI)     # quadrature weight x phi(u)
+    c = mq - ref
+    wl = (lo[:, None] - mt[:, None] + walk[:, None] * (c[:, None] + sq[:, None] * u)) / st[:, None]
+    wh = (hi[:, None] - mt[:, None] + walk[:, None] * (c[:, None] + sq[:, None] * u)) / st[:, None]
+    M = _std_moments(wl, wh)
+    P = len(INFO_PARAMETERS)
+    A = np.zeros((n, u.shape[1], P))
+    B = np.zeros_like(A)
+    C = np.zeros_like(A)
+    A[..., 0] = u / sq[:, None]
+    B[..., 1] = 1.0 / st[:, None]
+    A[..., 2] = u * u - 1.0
+    A[..., 3] = -1.0
+    C[..., 3] = 1.0
+    B[..., 4] = -(c[:, None] + sq[:, None] * u) / st[:, None]
+
+    def outer(X, Y, m):
+        return np.einsum("nk,nki,nkj->nij", wu * m, X, Y)
+
+    info = (outer(A, A, M[0]) + outer(A, B, M[1]) + outer(B, A, M[1])
+            + outer(A, C, M[2]) + outer(C, A, M[2]) + outer(B, B, M[2])
+            + outer(B, C, M[3]) + outer(C, B, M[3]) + outer(C, C, M[4]))
+    # silent: P(miss) (d log P(miss))^2; censored_nll's analytic gradient gives d(-log P(miss)) in the predictors
+    pr = CrossingPrediction(mq, mt, lsq, lst, walk, ref)
+    sl = Selection(lthr, lo, hi)
+    nll, g = censored_nll(pr, sl, np.zeros(n, bool), grad=True)
+    p_miss = np.exp(-nll)
+    pa = np.exp(-0.5 * np.clip(a, -CLIP, CLIP) ** 2 - LOG_SQRT_2PI)
+    wl_a = (lo - mt + walk * (c + sq * a)) / st
+    wh_a = (hi - mt + walk * (c + sq * a)) / st
+    dpm_dthr = pa * (ndtr(np.clip(wh_a, -CLIP, CLIP)) - ndtr(np.clip(wl_a, -CLIP, CLIP))) / sq
+    gm = np.zeros((n, P))
+    gm[:, :5] = g
+    gm[:, 5] = -dpm_dthr / np.maximum(p_miss, np.finfo(np.float64).tiny)
+    gm = np.where((p_miss > 0)[:, None] & np.isfinite(gm), gm, 0.0)               # a certain detection: no miss term
+    info = info + p_miss[:, None, None] * gm[:, :, None] * gm[:, None, :]
+    info = 0.5 * (info + np.swapaxes(info, 1, 2))
+    info = info.reshape(shape + (P, P))
+    if return_p_seen:
+        return info, (1.0 - p_miss).reshape(shape)
+    return info

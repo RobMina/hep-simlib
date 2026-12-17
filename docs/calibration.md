@@ -203,6 +203,18 @@ arrays, fields = expected.table_fields(axes, yield_, delay_edges, delay_cdf)   #
 - The forward's own expected mode (for example a scintillator-strip veto or a crystal calorimeter), built on
   `hepsimlib.expected` and fitted with `hepsimlib.fit` and `hepsimlib.likelihood`.
 
+### Asimov forecasts
+
+Before a fit exists, the same pieces say what it can measure. `likelihood.censored_information` is the expected
+information of one censored crossing in its predictors and log threshold; `likelihood.spectra` gives the expected
+dark-pulse charge spectrum (Borel cross-talk, Gaussian n-cell peaks) and next-pulse delay spectrum (dark rate,
+afterpulses) of a photosensor as smooth functions of its law, for bias scans. `fit.fisher` chains them to the
+parameters (`chain_information`, `poisson_information`), profiles per-channel nuisance blocks by Schur complement with
+each block's marginal covariance (`profile_blocks`), lists the weakest eigen-directions (`weak_directions`), and
+measures how two parameter blocks couple (`block_correlations`, `fixed_block_bias`): `sequential_assessment` applies a
+joint-versus-sequential rule (every |rho| between the blocks below a bound and the bias a fixed block induces below a
+fraction of the other block's error).
+
 ## 4. Acceptance tests
 
 All synthetic, offline, in float32 and float64 where a dtype enters, NumPy-only and with JAX (skipped without it):
@@ -215,6 +227,7 @@ All synthetic, offline, in float32 and float64 where a dtype enters, NumPy-only 
 | fit | `jacfwd` at float32 with highest precision agrees with float64 to 1e-5 relative; FD Jacobian without JAX agrees with `jacfwd` |
 | testing | the harness passes on correct gradients and fails on a gradient off by 1e-3 relative (f64), in both dtypes; closure pulls are N(0, 1) on a toy; a mismatch closure reports a bias it does not assert |
 | likelihood | detection probability equals the direct Poisson sum and is stable at `mu` from 1e-6 to 1e4; censored probabilities integrate to 1 (seen density + miss); analytic gradients match FD to 1e-7 (f64); the order-statistic CDF matches a Monte Carlo of sampled arrivals; the expected gradient is zero at truth |
+| forecast | `censored_information` equals a direct 2D quadrature of the score outer product (seen region + miss term) to 2e-7, the closed form without censoring, and a Monte Carlo of sampled outcomes; spectra are normalised (Borel mass, first-arrival law), NumPy = JAX in both dtypes, gradients = FD; `profile_blocks` equals the dense inverse (fixed nuisances = deleted rows); the joint-versus-sequential rule on toys with weak and strong coupling |
 | expected | interpolation reproduces the nodes and is linear between them; the policy at the edges; counts and binned times equal the mean of sampled photons in a toy detector (closure); float32 and float64 agree; FD of position, yield and channel-scale gradients |
 
 CI runs the suites on Python 3.10-3.14 with JAX where a wheel exists. Each PR also runs them in float32 and
