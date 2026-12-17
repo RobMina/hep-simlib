@@ -218,5 +218,4 @@ All synthetic, offline, in float32 and float64 where a dtype enters, NumPy-only 
 | expected | interpolation reproduces the nodes and is linear between them; the policy at the edges; counts and binned times equal the mean of sampled photons in a toy detector (closure); float32 and float64 agree; FD of position, yield and channel-scale gradients |
 
 CI runs the suites on Python 3.13 and at the JAX floor on every pull request, and on Python 3.10-3.14 nightly, with
-JAX where a wheel exists. Each PR also runs them in float32 and
-float64 in a container with JAX.
+JAX where a wheel exists. Each PR also runs them in float32 and float64 in a container with JAX.
