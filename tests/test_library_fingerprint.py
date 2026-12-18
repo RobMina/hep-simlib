@@ -177,6 +177,39 @@ def test_numpy_scalar_dtype_and_shape_are_bound():
     assert fingerprint(np.float32(1.5)) == fingerprint(np.float32(1.5))
 
 
+@pytest.mark.parametrize("dt", [np.float32, np.float64])
+def test_numpy_dtype_objects_are_bound(dt):
+    """A setup may hold a dtype object (the chain's precision): freezing accepts it and the digest binds it."""
+    other = np.float64 if dt is np.float32 else np.float32
+
+    @dataclass
+    class Config:
+        precision: np.dtype
+        table: np.ndarray
+
+    setup = {"precision": np.dtype(dt), "config": Config(np.dtype(dt), np.zeros(3, dtype=dt))}
+    before = fingerprint(setup)
+    assert freeze_arrays(setup) is setup
+    assert not setup["config"].table.flags.writeable
+    assert fingerprint(setup) == before
+    assert fingerprint(np.dtype(dt)) == fingerprint(np.zeros(2, dtype=dt).dtype)
+    assert fingerprint(np.dtype(dt)) != fingerprint(np.dtype(other))
+    assert fingerprint(np.dtype(dt)) != fingerprint(np.dtype(dt).str)  # a dtype is not its string
+    assert fingerprint(np.dtype(dt).newbyteorder()) != fingerprint(np.dtype(dt))
+    assert fingerprint({"precision": np.dtype(dt)}) != fingerprint({"precision": np.dtype(other)})
+
+
+@pytest.mark.parametrize("make", [
+    lambda: np.dtype([("x", "f8")]),
+    lambda: np.dtype("datetime64[D]"),
+    lambda: np.dtype(("f8", (2,))),
+])
+def test_unsupported_dtype_objects_fail_closed(make):
+    for audit in (freeze_arrays, fingerprint):
+        with pytest.raises(TypeError, match="unsupported"):
+            audit({"dtype": make()})
+
+
 def test_contiguous_hash_does_not_request_array_copy(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("unexpected contiguous copy")
