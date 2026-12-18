@@ -380,9 +380,9 @@ def nearest_centered_jax(sorted_key, sorted_rows, start, count, query, max_dista
     group around it in sorted key (:func:`window_table` layout): the window is centred on the group's rows within
     ``max_distance`` of the query in key (on its insertion point when there are none) and shifted to stay inside the
     group, so a non-empty group always gives a donor, however far. With ``window`` from :func:`window_table` (the
-    most rows of a group within 2 max_distance in key) every row within max_distance in key is a candidate, so the
-    pick equals :func:`nearest_in_window_jax`'s (k nearest, ``argmin=False``) wherever that one is not far and
-    ``window >= k``. ``metric(ci)`` returns the squared distances (M, window) to the rows at sorted positions ``ci``
+    most rows of a group within 2 max_distance in key) every row within max_distance in key is a candidate, so, for a
+    metric at least the squared key difference, the pick equals :func:`nearest_in_window_jax`'s (k nearest,
+    ``argmin=False``) wherever that one is not far and ``window >= k``. ``metric(ci)`` returns the squared distances (M, window) to the rows at sorted positions ``ci``
     (negative values clamped to 0). The k nearest by (distance, row), one picked by ``min(floor(u m), m - 1)``, m =
     min(k, rows in the window). Distance inf (row clamped to a valid index) for an empty group; the caller judges
     the distance (e.g. a fallback level beyond max_distance)."""

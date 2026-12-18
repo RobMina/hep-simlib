@@ -304,6 +304,18 @@ def test_nearest_centered_device_matches_host_and_window(x64, k, dtype):
         lambda ci: (args[4][:, None] - args[0][ci]) ** 2 + (args[5][:, None] - jnp.asarray(other)[ci]) ** 2,
         args[6], k=k, argmin=False))
     np.testing.assert_array_equal(row[~far], wrow[~far])
+    # queries beyond every key of their group: the window sits at the group's edge (its first or last rows), and the
+    # pick is the k nearest of those rows, however far
+    qe = np.column_stack((np.where(np.arange(len(q)) % 2 == 0, -15.0, 35.0), q[:, 1])).astype(dtype)
+    erow, ed2 = (np.asarray(a) for a in run(args[0], args[1], args[2], args[3], jnp.asarray(qe[:, 0]),
+                                             jnp.asarray(qe[:, 1]), args[6], window))
+    for i in np.flatnonzero(ct > 0):
+        n = min(window, int(ct[i]))
+        pos = np.arange(st[i], st[i] + n) if qe[i, 0] < 0 else np.arange(st[i] + ct[i] - n, st[i] + ct[i])
+        rows = order[pos]
+        d2 = (float(qe[i, 0]) - ks[pos].astype(float)) ** 2 + (float(qe[i, 1]) - other[pos].astype(float)) ** 2
+        r, dd = _nearest_loop(d2, rows, k, u[i])
+        assert erow[i] == r and ed2[i] == dd and dd > max_distance ** 2
 
 
 def test_window_table_layout():
