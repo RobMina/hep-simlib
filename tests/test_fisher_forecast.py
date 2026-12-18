@@ -101,6 +101,32 @@ def test_censored_information_uncensored_limit():
     np.testing.assert_allclose(got, ref, atol=1e-10)
 
 
+def test_miss_score_without_threshold():
+    """No charge threshold, a finite window: the miss is the time window alone; its score is finite and matches finite
+    differences, and the information keeps E[score] = 0 (seen part + miss part)."""
+    from hepsimlib import testing as T
+    pred, sel = _pred_sel()
+    sel = sel._replace(log_threshold=-np.inf)
+    nll, g = L.censored_nll(pred, sel, False, grad=True)
+    assert np.all(np.isfinite(g)) and 0 < np.exp(-nll) < 0.2
+
+    def f(eta):
+        p = pred._replace(mu_logq=eta[0], mu_t=eta[1], log_sigma_q=eta[2], log_sigma_t=eta[3], walk=eta[4])
+        return float(L.censored_nll(p, sel, False))
+    x = np.array([pred.mu_logq, pred.mu_t, pred.log_sigma_q, pred.log_sigma_t, pred.walk])
+    T.assert_gradient(f, x, np.ravel(g), rtol=1e-6)
+    I = L.censored_information(pred, sel)
+    assert np.all(np.isfinite(I)) and I[1, 1] > 0 and np.all(I[5] == 0)
+
+
+def test_borel_gradient_at_zero(x64):
+    import jax
+    import jax.numpy as jnp
+    for n, ref in ((1, -1.0), (2, 1.0), (3, 0.0)):
+        gr = jax.grad(lambda lam: L.borel_pmf(jnp.asarray(float(n)), lam))(jnp.asarray(0.0))
+        assert abs(float(gr) - ref) < 1e-12, (n, float(gr))
+
+
 def test_censored_information_monte_carlo_and_batch():
     """Sampled outcomes: mean score zero and the mean outer product equal to the information; a batch of crossings
     gives each crossing's own matrix."""
@@ -265,8 +291,12 @@ def test_weak_directions_and_block_tools():
     H = np.linalg.inv(C)
     wd = F.weak_directions(H, ["a", "b", "c"])
     assert len(wd) == 3 and wd[0]["eigenvalue"] < wd[-1]["eigenvalue"]
-    # correlation scaling: eigenvalues of the inverse correlation matrix, 1/(1+0.99), 1, 1/(1-0.99)
-    np.testing.assert_allclose(sorted(d["eigenvalue"] for d in wd), [1 / 1.99, 1.0, 1 / 0.01], rtol=1e-8)
+    # unit-diagonal scaling of the information: eigenvalues 1 -+ rho and 1
+    np.testing.assert_allclose(sorted(d["eigenvalue"] for d in wd), [0.01, 1.0, 1.99], rtol=1e-8)
+    # a singular information still gives its directions, the degenerate one with eigenvalue zero
+    Hs = np.array([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 2.0]])
+    ws = F.weak_directions(Hs)
+    assert abs(ws[0]["eigenvalue"]) < 1e-12 and ws[0]["sigma"] == float("inf")
     assert set(wd[0]["loadings"]) == {"a", "b"}
     r, m = F.block_correlations(C, [0], [1, 2])
     np.testing.assert_allclose(r, [[-0.99, 0.0]], atol=1e-12)
@@ -297,6 +327,10 @@ def test_sequential_assessment_rule():
     np.testing.assert_allclose(out["bias_per_parameter"], np.abs(M * sb) / sa[:, None], rtol=1e-12)
     np.testing.assert_allclose(out["sigma_a_joint"], np.sqrt(np.diag(C)[:2]), rtol=1e-12)
     # a mask selects the same parameters as indices
+    with pytest.raises(ValueError):
+        F.sequential_assessment(H, [0], [2, 3])                    # parameter 1 in neither block
+    with pytest.raises(np.linalg.LinAlgError):
+        F.sequential_assessment(np.diag([1.0, 1.0, 0.0, 1.0]), [0, 1], [2, 3])
     mask = np.array([True, True, False, False])
     out2 = F.sequential_assessment(H, mask, ~mask)
     np.testing.assert_allclose(out2["bias_propagated"], out["bias_propagated"])

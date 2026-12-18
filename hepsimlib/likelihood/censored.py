@@ -181,7 +181,9 @@ def censored_nll(pred, sel, seen, logq=None, t=None, *, grad=False):
     a, c, sd, rho, Lp, Up = (p[k] for k in ("a", "c", "s", "rho", "L", "U"))
     # derivatives of the pieces in the predictors (mu_logq, mu_t, log_sigma_q, log_sigma_t, walk)
     zero = np.zeros_like(a)
-    da = [-1 / sq, zero, -a, zero, zero]
+    inA = np.abs(a) < CLIP                    # no threshold (a = -inf): a does not move with the predictors
+    a = np.clip(a, -CLIP, CLIP)
+    da = [np.where(inA, -1 / sq, 0.0), zero, np.where(inA, -a, 0.0), zero, zero]
     dc = [-walk, np.ones_like(a), zero, zero, -(mq - ref)]
     ds = [zero, zero, (walk * sq) ** 2 / sd, st ** 2 / sd, walk * sq ** 2 / sd]
     drho = [zero, zero, rho * (1 - (walk * sq / sd) ** 2), -rho * (st / sd) ** 2, -sq / sd - rho * walk * sq ** 2 / sd ** 2]

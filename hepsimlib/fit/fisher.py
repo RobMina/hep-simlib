@@ -150,15 +150,18 @@ def weak_directions(info, names=None, *, scale=None, n=None):
 
     ``scale`` [p]: the unit each parameter is measured in (for example the size of a change that matters); the
     eigenvalues are then ``1 / sigma^2`` of unit-normalised combinations, so ``1 / sqrt(eigenvalue)`` is the
-    standard error of each direction in those units. Default: each parameter's own Cramér-Rao error, which turns the
-    scaled covariance into the correlation matrix; eigenvalues far below one then mark near-degenerate combinations.
+    standard error of each direction in those units. Default: ``1 / sqrt(diag(info))`` (each parameter's error with
+    all others fixed), so the scaled information has a unit diagonal and stays defined when ``info`` is singular;
+    eigenvalues far below one then mark near-degenerate combinations (zero: exactly degenerate). Parameters without
+    information get scale 1.
     Returns a list of dicts ``{eigenvalue, sigma, loadings}`` (loadings: {name: component} with the components
     above 0.1 in absolute value, largest first), ``n`` of them (default all)."""
     H = np.asarray(info, np.float64)
     p = H.shape[0]
     names = [f"p{i}" for i in range(p)] if names is None else list(names)
     if scale is None:
-        scale = errors(covariance(H))
+        d = np.diag(H)
+        scale = np.where(d > 0, 1 / np.sqrt(np.where(d > 0, d, 1.0)), 1.0)
     s = np.asarray(scale, np.float64)
     Hs = H * np.outer(s, s)
     ev, V = np.linalg.eigh(0.5 * (Hs + Hs.T))
@@ -198,10 +201,16 @@ def sequential_assessment(info, a, b, *, rho_max=0.3, bias_max=0.3, names=None):
     ``a``: ``per_parameter`` [len(a), len(b)] for a one-sigma shift of each ``b`` parameter alone (its error from a fit
     of ``b`` at fixed ``a``), and ``propagated`` [len(a)] for ``b`` off by a draw of its own first-fit covariance
     (``sqrt(diag(M C_b M^T))``, correlations included). The rule: sequential only if every |rho| < ``rho_max`` and
-    every induced bias < ``bias_max`` sequential sigma."""
+    every induced bias < ``bias_max`` sequential sigma.
+
+    ``a`` and ``b`` together must cover every parameter (marginalise or fix any other parameter first), and ``info``
+    must be positive definite (fix the gauge first): both raise otherwise."""
     H = np.asarray(info, np.float64)
     p = H.shape[0]
     ia, ib = _indices(a, p), _indices(b, p)
+    if len(np.intersect1d(ia, ib)) or len(np.union1d(ia, ib)) != p:
+        raise ValueError("blocks a and b must partition the parameters")
+    np.linalg.cholesky(0.5 * (H + H.T))                         # LinAlgError if not positive definite
     cov = covariance(H)
     _, rho = block_correlations(cov, ia, ib)
     Haa, Hbb = H[np.ix_(ia, ia)], H[np.ix_(ib, ib)]

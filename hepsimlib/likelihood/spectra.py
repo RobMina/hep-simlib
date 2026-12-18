@@ -27,10 +27,18 @@ def borel_pmf(n, lam):
     b = backend(n, lam)
     n, lam = floating(b, n, lam)
     xp = b.xp
-    lam_safe = xp.maximum(lam, xp.finfo(lam.dtype).tiny)
-    logp = -lam * n + (n - 1) * xp.log(lam_safe * n) - b.gammaln(n + 1)
-    # n = 1 at lam = 0 is exactly 1 (0^0); larger n vanish
-    return xp.where(n == 1, xp.exp(-lam), xp.where(lam > 0, xp.exp(logp), 0.0))
+    # lam^(n - 1) as an integer power, so that the value and the derivative are exact at lam = 0 (d p(2) / d lam = 1
+    # there); the n = 1 branch is exp(-lam) and its power is lam^1, finite in either branch
+    # at lam = 0 by the power form (value and gradient exact); elsewhere in logs (no overflow at large n); each branch
+    # is finite wherever it is not selected, so gradients through the where stay finite
+    pos = lam > 0
+    lam_pos = xp.where(pos, lam, 1.0)
+    logp = -lam_pos * n + (n - 1) * xp.log(lam_pos * n) - b.gammaln(n + 1)
+    lam_zero = xp.where(pos, 0.0, lam)
+    e = xp.where(n == 1, 1.0, n - 1)
+    at_zero = xp.where(n <= 2, lam_zero ** e * xp.where(n == 2, 1.0, 0.0), 0.0)     # p(2) = lam + O(lam^2)
+    rest = xp.where(pos, xp.exp(logp), at_zero)
+    return xp.where(n == 1, xp.exp(-lam), rest)
 
 
 def spe_spectrum(edges, n_pulses, gain, pedestal, sigma0, sigma1, lam, *, n_max=12):
