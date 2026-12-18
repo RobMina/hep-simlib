@@ -6,9 +6,10 @@ group when its own is empty, draws a donor row and gathers that donor's pattern 
 simulation's calorimeter shower libraries (whole-shower binned draws and nearest-donor selection).
 
 Host side (NumPy): ``cell_index`` (closed upper edge), ``occupied_cells``, ``nearest_cell``, ``cell_draw``,
-``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``gather_rows``, ``frame``, ``rotate_z`` and
-``symmetric_transfer``. Device side (JAX, imported inside each function): ``cell_index_jax``, ``cell_draw_jax``,
-``segment_searchsorted_jax``, ``key_pool_jax``, ``nearest_in_window_jax`` and ``gather_rows_jax`` (with the same float64
+``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``nearest_centered``, ``gather_rows``,
+``frame``, ``rotate_z`` and ``symmetric_transfer``. Device side (JAX, imported inside each function):
+``cell_index_jax``, ``cell_draw_jax``, ``segment_searchsorted_jax``, ``key_pool_jax``, ``nearest_in_window_jax``,
+``nearest_centered_jax`` and ``gather_rows_jax`` (with the same float64
 uniforms they draw the same donors as the host), ``rotate_z_jax`` and ``symmetric_transfer_jax`` (in the vectors'
 floating dtype). Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What the
 groups, cells, keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller
@@ -163,6 +164,40 @@ def window_table(group, key, n_groups, max_distance):
         kg = ks[s0:s0 + c0]
         window = max(window, int(np.max(np.searchsorted(kg, kg + 2 * max_distance, side="right") - np.arange(c0))))
     return order, start, count, ks, window
+
+
+def _centered_span(sorted_key, start, count, query, max_distance, window):
+    """First sorted position and size of the centred window of each query (host): see nearest_centered_jax."""
+    lo_md, hi_md = (np.array([s + np.searchsorted(sorted_key[s:s + c], q + sgn * max_distance, side=side)
+                              for s, c, q in zip(start, count, query)], np.int64).reshape(len(query))
+                    for sgn, side in ((-1, "left"), (1, "right")))
+    n = np.minimum(window, count)
+    lo = np.clip(lo_md - (window - np.minimum(hi_md - lo_md, window)) // 2, start, start + count - n)
+    return lo, n
+
+
+def nearest_centered(sorted_key, sorted_rows, start, count, query, max_distance, window, metric, uniform, *, k=1):
+    """Host rule of :func:`nearest_centered_jax`: (row, squared distance) per query, among ``min(window, count)``
+    rows of its group around it in sorted key (the window centred on the rows within ``max_distance`` in key, or on
+    the query's insertion point, and shifted to stay inside the group). ``metric(i, positions)`` returns the squared distances of query ``i`` to the
+    rows at sorted ``positions``. The k nearest by (distance, row), one picked by ``min(floor(u m), m - 1)``,
+    m = min(k, rows in the window). Row -1 and distance inf for an empty group. Unlike the max-distance window, every
+    query of a non-empty group gets a donor, its nearest candidates however far: the caller judges the distance."""
+    start, count = np.asarray(start, np.int64), np.asarray(count, np.int64)
+    lo, n = _centered_span(sorted_key, start, count, np.asarray(query), max_distance, int(window))
+    row = np.full(len(lo), -1, np.int64)
+    d2c = np.full(len(lo), np.inf)
+    for i in range(len(lo)):
+        if n[i] == 0:
+            continue
+        pos = np.arange(lo[i], lo[i] + n[i])
+        d2 = np.maximum(np.asarray(metric(i, pos), float), 0.0)
+        rows = np.asarray(sorted_rows)[pos]
+        rank = np.lexsort((rows, d2))
+        m = min(k, int(n[i]))
+        j = rank[min(int(uniform[i] * m), m - 1)]
+        row[i], d2c[i] = rows[j], d2[j]
+    return row, d2c
 
 
 # ---- patterns (NumPy) -------------------------------------------------------------------------------------------
@@ -336,6 +371,37 @@ def nearest_in_window_jax(sorted_key, sorted_rows, start, count, query, max_dist
     nearest = jnp.clip(nearest, 0, sorted_rows.shape[0] - 1)
     far = ~(d2c <= max_distance * max_distance) | (pick >= window) | (count == 0)
     return nearest, far
+
+
+def nearest_centered_jax(sorted_key, sorted_rows, start, count, query, max_distance, window, iters, metric, uniform,
+                         *, k=1):
+    """Device :func:`nearest_centered`: (row, squared distance) per query among ``min(window, count)`` rows of its
+    group around it in sorted key (:func:`window_table` layout): the window is centred on the group's rows within
+    ``max_distance`` of the query in key (on its insertion point when there are none) and shifted to stay inside the
+    group, so a non-empty group always gives a donor, however far. With ``window`` from :func:`window_table` (the
+    most rows of a group within 2 max_distance in key) every row within max_distance in key is a candidate, so the
+    pick equals :func:`nearest_in_window_jax`'s (k nearest, ``argmin=False``) wherever that one is not far and
+    ``window >= k``. ``metric(ci)`` returns the squared distances (M, window) to the rows at sorted positions ``ci``
+    (negative values clamped to 0). The k nearest by (distance, row), one picked by ``min(floor(u m), m - 1)``, m =
+    min(k, rows in the window). Distance inf (row clamped to a valid index) for an empty group; the caller judges
+    the distance (e.g. a fallback level beyond max_distance)."""
+    import jax.numpy as jnp
+    lo_md = segment_searchsorted_jax(sorted_key, start, start + count, query - max_distance, "left", iters)
+    hi_md = segment_searchsorted_jax(sorted_key, start, start + count, query + max_distance, "right", iters)
+    n = jnp.minimum(window, count)
+    lo = jnp.clip(lo_md - (window - jnp.minimum(hi_md - lo_md, window)) // 2, start, start + count - n)
+    j = jnp.arange(window)
+    valid = j[None, :] < n[:, None]
+    ci = jnp.clip(lo[:, None] + j, 0, sorted_key.shape[0] - 1)
+    d2 = jnp.where(valid, jnp.maximum(metric(ci), 0.0), jnp.inf)
+    rows = sorted_rows[ci]
+    rank = jnp.lexsort((rows, d2), axis=1)
+    m = jnp.minimum(k, n)
+    pick = jnp.minimum((uniform * m).astype(jnp.int64), jnp.maximum(m - 1, 0))
+    chosen = jnp.take_along_axis(rank, pick[:, None], axis=1)[:, 0]
+    d2c = jnp.take_along_axis(d2, chosen[:, None], axis=1)[:, 0]
+    row = jnp.clip(jnp.take_along_axis(rows, chosen[:, None], axis=1)[:, 0], 0, sorted_rows.shape[0] - 1)
+    return row, jnp.where(count > 0, d2c, jnp.inf)
 
 
 def gather_rows_jax(offsets, donor, capacity):
