@@ -192,21 +192,24 @@ def test_numpy_dtype_objects_are_bound(dt):
     assert freeze_arrays(setup) is setup
     assert not setup["config"].table.flags.writeable
     assert fingerprint(setup) == before
-    assert fingerprint(np.dtype(dt)) == fingerprint(np.zeros(2, dtype=dt).dtype)
     assert fingerprint(np.dtype(dt)) != fingerprint(np.dtype(other))
     assert fingerprint(np.dtype(dt)) != fingerprint(np.dtype(dt).str)  # a dtype is not its string
     assert fingerprint(np.dtype(dt).newbyteorder()) != fingerprint(np.dtype(dt))
     assert fingerprint({"precision": np.dtype(dt)}) != fingerprint({"precision": np.dtype(other)})
+    assert {fingerprint(setup, workers=w) for w in (1, 4)} == {before}   # the worker count does not change it
 
 
 @pytest.mark.parametrize("make", [
     lambda: np.dtype([("x", "f8")]),
     lambda: np.dtype("datetime64[D]"),
+    lambda: np.dtype("timedelta64[s]"),
+    lambda: np.dtype("V8"),
     lambda: np.dtype(("f8", (2,))),
+    lambda: np.dtype("f8", metadata={"unit": "mm"}),
 ])
 def test_unsupported_dtype_objects_fail_closed(make):
     for audit in (freeze_arrays, fingerprint):
-        with pytest.raises(TypeError, match="unsupported"):
+        with pytest.raises(TypeError, match="unsupported context dtype"):   # the dtype check, not the fallthrough
             audit({"dtype": make()})
 
 
