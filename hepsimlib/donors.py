@@ -179,10 +179,11 @@ def _centered_span(sorted_key, start, count, query, max_distance, window):
 def nearest_centered(sorted_key, sorted_rows, start, count, query, max_distance, window, metric, uniform, *, k=1):
     """Host rule of :func:`nearest_centered_jax`: (row, squared distance) per query, among ``min(window, count)``
     rows of its group around it in sorted key (the window centred on the rows within ``max_distance`` in key, or on
-    the query's insertion point, and shifted to stay inside the group). ``metric(i, positions)`` returns the squared distances of query ``i`` to the
-    rows at sorted ``positions``. The k nearest by (distance, row), one picked by ``min(floor(u m), m - 1)``,
-    m = min(k, rows in the window). Row -1 and distance inf for an empty group. Unlike the max-distance window, every
-    query of a non-empty group gets a donor, its nearest candidates however far: the caller judges the distance."""
+    the query's insertion point, and shifted to stay inside the group). ``metric(i, positions)`` returns the squared
+    distances of query ``i`` to the rows at sorted ``positions``. The k nearest by (distance, row), one picked by
+    ``min(floor(u m), m - 1)``, m = min(k, rows in the window). Row -1 and distance inf for an empty group. Unlike
+    the max-distance window, every query of a non-empty group gets a donor, its nearest candidates however far: the
+    caller judges the distance."""
     start, count = np.asarray(start, np.int64), np.asarray(count, np.int64)
     lo, n = _centered_span(sorted_key, start, count, np.asarray(query), max_distance, int(window))
     row = np.full(len(lo), -1, np.int64)
