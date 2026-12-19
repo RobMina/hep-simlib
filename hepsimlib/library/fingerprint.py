@@ -1,7 +1,7 @@
 """Content fingerprints and read-only freezing of a prepared setup (geometry, tables, caches) held in memory.
 
 ``content_fingerprint(value)`` is an order-sensitive sha256 over a nested value: Python scalars and containers,
-dataclasses and plain objects, NumPy arrays and scalars, pandas DataFrame/Series/Index (when pandas is in use) and JAX
+dataclasses and plain objects, NumPy arrays, scalars and dtype objects, pandas DataFrame/Series/Index (when pandas is in use) and JAX
 arrays. Compare fingerprints before and after a run to prove that a setup a run must not change did not change.
 ``freeze_arrays(value)`` marks every reachable NumPy buffer read-only in place.
 
@@ -154,6 +154,10 @@ class _Audit:
             child(str(value.dtype))
             child(tuple(sorted((d.platform, int(d.process_index), int(d.id), d.device_kind)
                                for d in value.devices())))
+        elif isinstance(value, np.dtype):
+            # A dtype object held in a setup (a precision setting, a table's element type): bound by its canonical
+            # string; structured, datetime and other unsupported dtypes fail closed as for arrays.
+            emit(_numpy_dtype(value).encode("ascii"))
         elif isinstance(value, np.generic):
             _numpy_dtype(value.dtype)
             child(np.asarray(value))
