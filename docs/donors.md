@@ -34,6 +34,11 @@ scalar keys. The pattern rows of library row `r` are `offsets[r]:offsets[r + 1]`
 The metric is the caller's (for example an entry-point distance that counts a lattice symmetry). The device twin
 `nearest_in_window_jax` searches only the rows of the query's group within `max_distance` in key, which is exact when
 the metric is at least the squared key difference; `window_table` builds its sorted rows, group starts and window.
+`nearest_centered_jax` (host rule `nearest_centered`) takes the same table and the same window but always returns a
+donor for a non-empty group: its window is centred on the group's rows within `max_distance` in key (on the query's
+insertion point when there are none), so within `max_distance` it picks what `nearest_in_window_jax` picks (for a
+metric at least the squared key difference), and beyond
+it the nearest candidates, with their distance, in place of a uniform draw from the group.
 
 ## Gathers
 

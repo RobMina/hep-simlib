@@ -250,6 +250,74 @@ def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
     assert np.all(far[slot < 0])
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("k", (1, 3))
+def test_nearest_centered_device_matches_host_and_window(x64, k, dtype):
+    """nearest_centered_jax: same donors as the host rule (also under jit); exact k nearest when the group fits in
+    the window; the same pick as nearest_in_window_jax wherever that one is not far; a donor for every non-empty
+    group, an empty group gives distance inf."""
+    import jax
+    import jax.numpy as jnp
+    rng = np.random.default_rng(11)
+    lib_group, q_group = _groups(rng)
+    lib, q = _points(rng, len(lib_group), dtype), _points(rng, len(q_group), dtype)
+    u = rng.random(len(q))
+    max_distance = 4.0
+    codes, group = np.unique(lib_group, axis=0, return_inverse=True)
+    order, start, count, ks, window = D.window_table(group.reshape(-1), lib[:, 0], len(codes), max_distance)
+    window = max(window, k)
+    slot = np.array([next((j for j, c in enumerate(codes) if np.array_equal(c, g)), -1) for g in q_group])
+    st = np.where(slot >= 0, start[np.maximum(slot, 0)], 0)
+    ct = np.where(slot >= 0, count[np.maximum(slot, 0)], 0)
+    iters = int(count.max()).bit_length() + 1
+    other = lib[order, 1]
+
+    def run(ks_, order_, st_, ct_, qx, qy, u_, w):
+        oth = jnp.asarray(other)
+
+        def metric(ci):
+            return (qx[:, None] - ks_[ci]) ** 2 + (qy[:, None] - oth[ci]) ** 2
+        return D.nearest_centered_jax(ks_, order_, st_, ct_, qx, max_distance, w, iters, metric, u_, k=k)
+    args = [jnp.asarray(a) for a in (ks, order, st, ct, q[:, 0], q[:, 1], u)]
+    row, d2 = (np.asarray(a) for a in run(*args, window))
+    row_jit, d2_jit = (np.asarray(a) for a in jax.jit(run, static_argnums=7)(*args, window))
+    np.testing.assert_array_equal(row_jit, row)
+    np.testing.assert_array_equal(d2_jit, d2)
+
+    def host_metric(i, pos):
+        return (float(q[i, 0]) - ks[pos].astype(float)) ** 2 + (float(q[i, 1]) - other[pos].astype(float)) ** 2
+    hrow, hd2 = D.nearest_centered(ks.astype(float), order, st, ct, q[:, 0].astype(float), max_distance, window,
+                                    host_metric, u, k=k)
+    ok = ct > 0
+    np.testing.assert_array_equal(row[ok], hrow[ok])
+    assert np.all(np.isinf(d2[~ok])) and np.all(hrow[~ok] == -1) and np.all(np.isfinite(d2[ok]))
+    # a window as large as the largest group: the exact k nearest of the whole group
+    big = int(count.max())
+    brow, _ = (np.asarray(a) for a in run(*args, big))
+    for i in np.flatnonzero(ok):
+        rows = np.flatnonzero(np.all(lib_group == q_group[i], axis=1))
+        r, _ = _nearest_loop(_d2(q[i:i + 1], lib[rows])[0], rows, k, u[i])
+        assert brow[i] == r
+    # where the max-distance window finds a donor, the centred window picks the same one
+    wrow, far = (np.asarray(a) for a in D.nearest_in_window_jax(
+        *args[:4], args[4], max_distance, window, iters,
+        lambda ci: (args[4][:, None] - args[0][ci]) ** 2 + (args[5][:, None] - jnp.asarray(other)[ci]) ** 2,
+        args[6], k=k, argmin=False))
+    np.testing.assert_array_equal(row[~far], wrow[~far])
+    # queries beyond every key of their group: the window sits at the group's edge (its first or last rows), and the
+    # pick is the k nearest of those rows, however far
+    qe = np.column_stack((np.where(np.arange(len(q)) % 2 == 0, -15.0, 35.0), q[:, 1])).astype(dtype)
+    erow, ed2 = (np.asarray(a) for a in run(args[0], args[1], args[2], args[3], jnp.asarray(qe[:, 0]),
+                                             jnp.asarray(qe[:, 1]), args[6], window))
+    for i in np.flatnonzero(ct > 0):
+        n = min(window, int(ct[i]))
+        pos = np.arange(st[i], st[i] + n) if qe[i, 0] < 0 else np.arange(st[i] + ct[i] - n, st[i] + ct[i])
+        rows = order[pos]
+        d2 = (float(qe[i, 0]) - ks[pos].astype(float)) ** 2 + (float(qe[i, 1]) - other[pos].astype(float)) ** 2
+        r, dd = _nearest_loop(d2, rows, k, u[i])
+        assert erow[i] == r and ed2[i] == dd and dd > max_distance ** 2
+
+
 def test_window_table_layout():
     group = np.array([2, 0, 2, 2, 0, 2])
     key = np.array([5.0, 1.0, 1.0, 5.0, 9.0, 2.0])
