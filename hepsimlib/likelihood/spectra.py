@@ -7,6 +7,10 @@ that a bias scan can be fitted (or forecast) channel by channel:
   cross-talk adds further cells as a branching chain, so the number of fired cells ``n`` follows a Borel distribution
   with parameter ``lam`` (:func:`borel_pmf`, mean ``1 / (1 - lam)``). A pulse of ``n`` cells has a Gaussian charge
   ``pedestal + n gain`` with variance ``sigma0^2 + n sigma1^2`` (electronic noise and cell-to-cell gain spread).
+  Optionally a delayed avalanche (an afterpulse or delayed cross-talk) that falls partly inside the charge integration
+  adds a fraction ``u`` of one cell's charge to a pulse with probability ``p_delayed``; ``u`` in (0, 1) follows an
+  exponential of scale ``tail_scale`` truncated at 1, so every peak gets a tail towards the next one (the continuum
+  between the peaks of a charge spectrum integrated over a fixed window).
 - :func:`delay_spectrum`: the time from a pulse to the next pulse on the same channel. The next pulse comes from a
   Poisson process of intensity ``rate + p_ap sum_k w_k exp(-t / tau_k) / tau_k``: dark pulses at ``rate`` and
   afterpulses (trapped carriers released with lifetimes ``tau_k``, ``p_ap`` expected afterpulses per pulse). The
@@ -41,7 +45,18 @@ def borel_pmf(n, lam):
     return xp.where(n == 1, xp.exp(-lam), rest)
 
 
-def spe_spectrum(edges, n_pulses, gain, pedestal, sigma0, sigma1, lam, *, n_max=12):
+def _exgauss_cdf(b, x, mu, sd, scale):
+    """CDF at ``x`` of a Gaussian (``mu``, ``sd``) plus an independent exponential of mean ``scale`` (exGaussian).
+
+    ``Phi(z) - exp(-z r + r^2 / 2) Phi(z - r)`` with ``z = (x - mu) / sd``, ``r = sd / scale``; the second term is
+    formed in logs (``log_ndtr``), so it neither overflows far left of the peak nor underflows to a wrong sign."""
+    xp = b.xp
+    z = (x - mu) / sd
+    r = sd / scale
+    return b.ndtr(z) - xp.exp(-z * r + 0.5 * r * r + b.log_ndtr(z - r))
+
+
+def spe_spectrum(edges, n_pulses, gain, pedestal, sigma0, sigma1, lam, *, n_max=12, p_delayed=None, tail_scale=None):
     """Expected dark-pulse counts per charge bin, ``[..., n_bins]``.
 
     ``edges`` [n_bins + 1] increasing (charge units of ``gain``); ``n_pulses`` the expected number of dark pulses
@@ -50,8 +65,14 @@ def spe_spectrum(edges, n_pulses, gain, pedestal, sigma0, sigma1, lam, *, n_max=
     broadcast against each other (a leading batch of channels or bias steps); ``edges`` is shared. Cells beyond
     ``n_max`` are dropped: their Borel mass is lost from the spectrum (small for ``lam`` below ~0.3; check with
     :func:`borel_pmf`). A recording threshold is applied by choosing ``edges`` above it: pulses outside the edges
-    are not counted."""
-    b = backend(edges, n_pulses, gain, pedestal, sigma0, sigma1, lam)
+    are not counted.
+
+    ``p_delayed`` (with ``tail_scale``, both broadcasting like the others) adds the delayed-charge tail: a fraction
+    ``p_delayed`` of the pulses carries an extra ``u gain``, ``u`` exponential with mean ``tail_scale`` truncated to
+    (0, 1). Each n-cell peak's share is then the Gaussian convolved with that truncated exponential, in closed form
+    (two exGaussian CDFs, :func:`_exgauss_cdf`). ``p_delayed=None`` (the default) is the model without the tail."""
+    b = backend(edges, n_pulses, gain, pedestal, sigma0, sigma1, lam,
+                *(() if p_delayed is None else (p_delayed, tail_scale)))
     edges, n_pulses, gain, pedestal, sigma0, sigma1, lam = floating(b, edges, n_pulses, gain, pedestal, sigma0,
                                                                     sigma1, lam)
     xp = b.xp
@@ -62,6 +83,17 @@ def spe_spectrum(edges, n_pulses, gain, pedestal, sigma0, sigma1, lam, *, n_max=
     sd = xp.sqrt(ex(sigma0) ** 2 + ncell[:, None] * ex(sigma1) ** 2)
     cdf = b.ndtr((edges - mean) / sd)                                            # [..., N, n_bins + 1]
     per_n = cdf[..., 1:] - cdf[..., :-1]
+    if p_delayed is not None:
+        if tail_scale is None:
+            raise ValueError("p_delayed needs tail_scale (the mean delayed charge fraction before truncation)")
+        p_delayed, tail_scale = floating(b, p_delayed, tail_scale)
+        s = ex(tail_scale) * ex(gain)                                            # exponential mean, charge units
+        cut = xp.exp(-1.0 / ex(tail_scale))                                      # P(u > 1) before truncation
+        tc = (_exgauss_cdf(b, edges, mean, sd, s) - cut * _exgauss_cdf(b, edges, mean + ex(gain), sd, s)) \
+            / -xp.expm1(-1.0 / ex(tail_scale))
+        tail_n = xp.maximum(tc[..., 1:] - tc[..., :-1], 0.0)
+        pd = ex(p_delayed)
+        per_n = (1.0 - pd) * per_n + pd * tail_n
     return n_pulses[..., None] * xp.sum(pn[..., :, None] * per_n, axis=-2)
 
 
