@@ -22,6 +22,28 @@ def test_tail_off_equals_the_tail_free_model():
                                atol=1e-12 * ref.max())
     with pytest.raises(ValueError):
         L.spe_spectrum(EDGES, **P, p_delayed=0.1)
+    with pytest.raises(ValueError):
+        L.spe_spectrum(EDGES, **P, tail_scale=0.3)
+    for bad in (dict(p_delayed=1.2, tail_scale=0.3), dict(p_delayed=-0.1, tail_scale=0.3),
+                dict(p_delayed=0.1, tail_scale=-0.3)):
+        with pytest.raises(ValueError):
+            L.spe_spectrum(EDGES, **P, **bad)
+
+
+@pytest.mark.parametrize("tail_scale", [0.0, 1e-9, 1e-4])
+def test_vanishing_tail_scale_is_the_tail_free_shape(tail_scale):
+    ref = L.spe_spectrum(EDGES, **P)
+    mu = L.spe_spectrum(EDGES, **P, p_delayed=0.3, tail_scale=tail_scale)
+    assert np.all(np.isfinite(mu))
+    np.testing.assert_allclose(mu, ref, rtol=0, atol=2 * tail_scale * ref.max() / 0.025 + 1e-9 * ref.max())
+
+
+def test_broadcast_over_tail_parameters():
+    pd, ts = np.array([0.0, 0.1, 0.3]), np.array([0.2, 0.3, 0.5])
+    mu = L.spe_spectrum(EDGES, **P, p_delayed=pd, tail_scale=ts)
+    assert mu.shape == (3, len(EDGES) - 1)
+    for k in range(3):
+        np.testing.assert_allclose(mu[k], L.spe_spectrum(EDGES, **P, p_delayed=pd[k], tail_scale=ts[k]), rtol=1e-12)
 
 
 @pytest.mark.parametrize("tail_scale", [0.03, 0.3, 3.0])
@@ -35,7 +57,7 @@ def test_tail_conserves_mass_and_moves_charge_up(tail_scale):
     assert abs((c * mu).sum() / mu.sum() - (c * ref).sum() / ref.sum() - 0.2 * eu) < 2e-4
 
 
-@pytest.mark.parametrize("sd,scale", [(0.1, 0.05), (0.1, 1.0), (0.02, 0.5)])
+@pytest.mark.parametrize("sd,scale", [(0.1, 0.05), (0.1, 1.0), (0.02, 0.5), (0.1, 0.004), (0.1, 0.001)])
 def test_exgauss_cdf_matches_numerical_convolution(sd, scale):
     x = np.linspace(-1.0, 3.0, 41)
     got = _exgauss_cdf(backend(x), x, 0.0, sd, scale)
@@ -94,3 +116,45 @@ def test_tail_jax_twin_and_gradients(dtype, x64):
 
     check_gradient(f, p0, dtype=dtype).assert_ok()
     assert np.all(np.isfinite(np.asarray(jax.grad(f)(pj))))
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("scale", [0.0, 1e-6, 1e-3, 0.01, 0.3])
+def test_exgauss_jax_matches_numpy_across_the_switch(dtype, scale, x64):
+    import jax.numpy as jnp
+    x = np.linspace(-6.0, 8.0, 281)
+    ref = _exgauss_cdf(backend(x), x, 0.0, 1.0, scale)
+    xj = jnp.asarray(x, dtype)
+    got = _exgauss_cdf(backend(xj), xj, jnp.asarray(0.0, dtype), jnp.asarray(1.0, dtype), jnp.asarray(scale, dtype))
+    assert got.dtype == dtype and np.all(np.isfinite(np.asarray(got)))
+    np.testing.assert_allclose(np.asarray(got), ref, atol=1e-12 if dtype == "float64" else 3e-6)
+    assert np.all(np.asarray(got) >= -3e-7)                 # far left: no negative CDF beyond rounding
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("p_d,ts", [(0.0, 0.3), (0.2, 1e-3), (0.2, 0.0)])
+def test_tail_gradients_at_the_boundaries(dtype, p_d, ts, x64):
+    import jax
+    import jax.numpy as jnp
+    e = np.linspace(0.35, 6.0, 114)
+    w = np.linspace(0.5, 1.5, 113)
+
+    def f(p):
+        mu = L.spe_spectrum(jnp.asarray(e, p.dtype), 3e4, p[0], p[1], p[2], p[3], p[4], p_delayed=p[5],
+                            tail_scale=p[6])
+        return jnp.sum(w * jnp.log(mu))
+
+    p0 = jnp.asarray([1.0, 0.02, 0.12, 0.08, 0.15, p_d, ts], dtype)
+    g = np.asarray(jax.grad(f)(p0))
+    assert np.all(np.isfinite(g)), g
+    if ts >= 0.1:                                           # central differences need room on both sides
+        from hepsimlib.testing.gradcheck import check_gradient
+        check_gradient(f, np.asarray(p0, np.float64), dtype=dtype).assert_ok()   # linear in p_d: exact at 0
+
+
+def test_mixed_dtypes_keep_the_float32_contract(x64):
+    import jax.numpy as jnp
+    p = jnp.asarray([1.0, 0.02, 0.12, 0.08, 0.15, 0.2], jnp.float32)
+    mu = L.spe_spectrum(jnp.asarray(EDGES, jnp.float32), 3e4, p[0], p[1], p[2], p[3], p[4], p_delayed=p[5],
+                        tail_scale=0.3)                     # a Python float with x64 on
+    assert mu.dtype == jnp.float32
