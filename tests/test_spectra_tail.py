@@ -147,9 +147,12 @@ def test_tail_gradients_at_the_boundaries(dtype, p_d, ts, x64):
     p0 = jnp.asarray([1.0, 0.02, 0.12, 0.08, 0.15, p_d, ts], dtype)
     g = np.asarray(jax.grad(f)(p0))
     assert np.all(np.isfinite(g)), g
+    g64 = np.asarray(jax.grad(f)(jnp.asarray(p0, jnp.float64)))
+    np.testing.assert_allclose(g, g64, rtol=2e-3, atol=2e-3 * np.abs(g64).max())   # the dtype changes rounding only
     if ts >= 0.1:                                           # central differences need room on both sides
         from hepsimlib.testing.gradcheck import check_gradient
-        check_gradient(f, np.asarray(p0, np.float64), dtype=dtype).assert_ok()   # linear in p_d: exact at 0
+        # in float64: a float32 central difference of this sum is rounding-limited at p_d = 0 (~1% at the JAX floor)
+        check_gradient(f, np.asarray(p0, np.float64), dtype="float64").assert_ok()   # linear in p_d: exact at 0
 
 
 def test_mixed_dtypes_keep_the_float32_contract(x64):

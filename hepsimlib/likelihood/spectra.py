@@ -52,6 +52,9 @@ def _mills_switch(dtype):
     return 8.0 if np.dtype(dtype).itemsize <= 4 else 20.0
 
 
+_INV_SQRT_2PI = float(1.0 / np.sqrt(2.0 * np.pi))   # a Python float: weakly typed, so it keeps float32 under x64
+
+
 def _exgauss_cdf(b, x, mu, sd, scale):
     """CDF at ``x`` of a Gaussian (``mu``, ``sd``) plus an independent exponential of mean ``scale >= 0`` (exGaussian).
 
@@ -73,7 +76,7 @@ def _exgauss_cdf(b, x, mu, sd, scale):
     inv = 1.0 / xp.where(small, ysw, y)
     i2 = inv * inv
     mills = inv * (1.0 - i2 * (1.0 - 3.0 * i2 * (1.0 - 5.0 * i2 * (1.0 - 7.0 * i2 * (1.0 - 9.0 * i2)))))
-    t_big = xp.exp(-0.5 * z * z) * (1.0 / np.sqrt(2.0 * np.pi)) * mills
+    t_big = xp.exp(-0.5 * z * z) * _INV_SQRT_2PI * mills
     return b.ndtr(z) - xp.where(small, t_small, t_big)
 
 
