@@ -186,7 +186,7 @@ MIN_THRESHOLD = 0.5        # photoelectrons: below this the effective threshold 
 MAX_THRESHOLD = 300.0      # sqrt(78 (a + 1)) < SERIES_TERMS: series and continued fraction converge to 1e-17
 FPMIN = 1e-30
 GL_NODES = 32              # Gauss-Legendre nodes of the threshold jitter inside the limits (turn-on width)
-JITTER_SPAN = 8.0          # the jitter integral covers a0 +- 8 w (the Gaussian mass beyond is 1.2e-15)
+JITTER_SPAN = 8.0          # the jitter integral covers a0 +- 8 w (the Gaussian mass beyond is 1.2e-15 per side)
 BOREL_TAIL_TERMS = 200     # terms of the Borel tail beyond the largest threshold ((lam e^(1-lam))^200 < 1e-17)
 BOREL_MAX_LAM = 0.5        # ... for lam <= 0.5 (SiPM cross-talk is a few %)
 
@@ -457,7 +457,8 @@ def turn_on_logs(mu, threshold, *, width=None, log_inefficiency=None):
 
     the continuous-threshold detection probability averaged over a Gaussian threshold jitter ``width > 0``, the
     jittered threshold held in [MIN_THRESHOLD, MAX_THRESHOLD] (the mass beyond each limit exactly, the inside by
-    ``GL_NODES``-point Gauss-Legendre over +- 8 widths: 1e-15 absolute, 1e-8 relative above 1e-12), times a
+    ``GL_NODES``-point Gauss-Legendre over +- 8 widths: 1e-15 absolute; 1e-8 relative near the turn-on, down to
+    ~1e-6 relative where the threshold is tens of PE above the light with a jitter of several PE), times a
     plateau ``1 - eps``,
     ``eps = exp(log_inefficiency)``. ``width=None`` (no jitter) and ``log_inefficiency=None`` (full plateau) skip
     those terms. NumPy or JAX; under JAX every argument is differentiable."""
