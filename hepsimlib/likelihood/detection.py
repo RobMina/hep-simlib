@@ -410,7 +410,8 @@ def turn_on_logs(mu, threshold, *, width=None, log_inefficiency=None):
         p_seen = (1 - eps) E_{a ~ Normal(threshold, width)} [P(a, mu)],    p_miss = 1 - p_seen,
 
     the continuous-threshold detection probability averaged over a Gaussian threshold jitter (``GH_NODES``-point
-    Gauss-Hermite; nodes below ``MIN_THRESHOLD`` are held there) times a plateau ``1 - eps``,
+    Gauss-Hermite, about 2e-5 relative where the threshold is several widths above the light, 1e-7 near the
+    turn-on; nodes below ``MIN_THRESHOLD`` are held there) times a plateau ``1 - eps``,
     ``eps = exp(log_inefficiency)``. ``width=None`` (no jitter) and ``log_inefficiency=None`` (full plateau) skip
     those terms. NumPy or JAX; under JAX every argument is differentiable."""
     b, mu, a, w, le = _prep_turn_on(mu, threshold, width, log_inefficiency)
