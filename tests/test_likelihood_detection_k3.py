@@ -118,26 +118,46 @@ def test_turn_on_reduces_to_the_continuous_detection():
     assert np.all(lm >= le - 1e-12)       # never below the plateau inefficiency
 
 
-def test_turn_on_jitter_matches_quadrature():
-    t, w = 4.0, 0.8
-    for mu in (0.7, 2.5, 4.0, 6.5, 15.0, 40.0):
-        ls, lm = L.turn_on_logs(mu, t, width=w)
+def _jitter_reference(t, w, mu, f=special.gammainc):
+    """E over a ~ Normal(t, w) of f(clip(a, MIN, MAX), mu): the masses beyond the limits exactly, quad inside."""
+    lo, hi = D.MIN_THRESHOLD, D.MAX_THRESHOLD
+    inner, _ = integrate.quad(lambda a: f(a, mu) * stats.norm.pdf(a, t, w), lo, min(hi, t + 14 * w),
+                              epsabs=1e-15, epsrel=1e-12, limit=400)
+    return stats.norm.cdf(lo, t, w) * f(lo, mu) + stats.norm.sf(hi, t, w) * f(hi, mu) + inner
 
-        def integrand(a):
-            return special.gammainc(max(a, D.MIN_THRESHOLD), mu) * stats.norm.pdf(a, t, w)
-        ref, _ = integrate.quad(integrand, t - 12 * w, t + 12 * w, epsabs=1e-14, epsrel=1e-12, limit=200)
-        # 16-point Gauss-Hermite: ~2e-5 relative far below threshold (p ~ 1e-2), better elsewhere
-        np.testing.assert_allclose(np.exp(ls), ref, rtol=1e-4, atol=1e-14)
-        np.testing.assert_allclose(np.exp(ls) + np.exp(lm), 1.0, atol=1e-13)
-    # the jitter widens the turn-on: below threshold more is seen, above it less
+
+@pytest.mark.parametrize("t, w", [(4.0, 0.8), (1.0, 1.0), (0.6, 2.0), (2.0, 3.0), (3.5, 0.6), (8.0, 0.05)])
+def test_turn_on_jitter_matches_quadrature(t, w):
+    for mu in (0.7, 1.0, 2.5, 4.0, 6.5, 15.0, 40.0):
+        ls, lm = L.turn_on_logs(mu, t, width=w)
+        np.testing.assert_allclose(np.exp(ls), _jitter_reference(t, w, mu), rtol=1e-8, atol=1e-15)
+        np.testing.assert_allclose(np.exp(lm), _jitter_reference(t, w, mu, special.gammaincc), rtol=1e-8,
+                                   atol=1e-15)
+        np.testing.assert_allclose(np.exp(ls) + np.exp(lm), 1.0, atol=1e-12)
+
+
+def test_turn_on_jitter_widens_the_turn_on():
+    t, w = 4.0, 0.8
     lo = L.turn_on_logs(2.0, t, width=w)[0] - L.log_p_detect_continuous(2.0, t)
     hi = L.turn_on_logs(12.0, t, width=w)[0] - L.log_p_detect_continuous(12.0, t)
     assert lo > 0 > hi
 
 
+def test_turn_on_zero_light_rows_have_finite_gradients():
+    nll, g = L.turn_on_nll([0.0, 2.0], [3.0, 3.0], [0.0, 1.0], width=[0.5, 0.5],
+                           log_inefficiency=np.log([0.01, 0.01]), grad=True)
+    assert np.all(np.isfinite(nll)) and np.all(np.isfinite(g))
+    np.testing.assert_allclose(nll[0], 0.0, atol=1e-13)     # nothing is seen without light
+    nll, g = L.turn_on_nll([0.0], [3.0], [0.0], width=[0.5], grad=True)
+    assert np.all(np.isfinite(g))
+    with pytest.raises(ValueError):
+        L.turn_on_logs(1.0, 3.0, width=0.0)
+
+
 def test_turn_on_gradients_match_differences():
     rows = [(0.8, 3.0, 0.5, np.log(0.02), 1.0), (4.0, 4.3, 0.9, np.log(0.1), 0.0), (12.0, 5.0, 0.3, np.log(1e-3), 1.0),
-            (2.0, 1.2, 0.6, np.log(0.05), 0.4)]
+            (2.0, 1.2, 0.6, np.log(0.05), 0.4), (1.0, 1.0, 1.0, np.log(0.01), 0.0), (0.7, 0.6, 2.0, np.log(0.02), 1.0),
+            (3.0, 2.0, 3.0, np.log(0.05), 0.0), (6.0, 5.0, 0.1, np.log(0.01), 1.0)]
     for mu, t, w, le, s in rows:
         x = np.array([mu, t, w, le])
         _, g = L.turn_on_nll(mu, t, s, width=w, log_inefficiency=le, grad=True)

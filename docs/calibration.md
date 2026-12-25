@@ -164,7 +164,8 @@ delay = likelihood.ExponentialDelay(tau);  likelihood.ExpGaussDelay(tau, sigma) 
   the a-th photoelectron of a unit-rate process (`Gamma(a, 1) <= mu`). Both logs are computed without cancellation
   (power series where `mu < a + 1`, continued fraction elsewhere), and the derivatives in `mu` and `a` are carried
   through the same loops, so JAX has an exact custom JVP and NumPy an analytic gradient. The turn-on averages it over
-  a Gaussian threshold jitter (16-point Gauss-Hermite) and multiplies by a plateau `1 - eps`. The dark-pulse tail uses
+  a Gaussian threshold jitter held in [0.5, 300] PE (the mass beyond each limit exactly, the inside by 32-point
+  Gauss-Legendre over +-8 widths) and multiplies by a plateau `1 - eps`. The dark-pulse tail uses
   the Borel distribution of one avalanche, dithered (`N + U >= a`) between integers.
 - **Background remainder.** Off-track pulse counts are Poisson with
   `exposure * (known_rate + scale * template_rate)`: the physics (dark counts above threshold, afterpulses) first,

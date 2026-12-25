@@ -185,7 +185,8 @@ CF_TERMS = 256
 MIN_THRESHOLD = 0.5        # photoelectrons: below this the effective threshold has no physical meaning
 MAX_THRESHOLD = 300.0      # sqrt(78 (a + 1)) < SERIES_TERMS: series and continued fraction converge to 1e-17
 FPMIN = 1e-30
-GH_NODES = 16              # Gauss-Hermite nodes of the threshold jitter (turn-on width)
+GL_NODES = 32              # Gauss-Legendre nodes of the threshold jitter inside the limits (turn-on width)
+JITTER_SPAN = 8.0          # the jitter integral covers a0 +- 8 w (the Gaussian mass beyond is 1.2e-15)
 BOREL_TAIL_TERMS = 200     # terms of the Borel tail beyond the largest threshold ((lam e^(1-lam))^200 < 1e-17)
 BOREL_MAX_LAM = 0.5        # ... for lam <= 0.5 (SiPM cross-talk is a few %)
 
@@ -256,10 +257,12 @@ def _cont_core_impl(b, mu, a):
         bb = bb + 2
         D = an * d + bb
         dD = dan * d + an * dd + dbb
-        D = xp.where(xp.abs(D) < fpmin, fpmin, D)
+        clampD = xp.abs(D) < fpmin
+        D, dD = xp.where(clampD, fpmin, D), xp.where(clampD, 0.0, dD)
         C = bb + an / c
         dC = dbb + (dan * c - an * dc) / (c * c)
-        C = xp.where(xp.abs(C) < fpmin, fpmin, C)
+        clampC = xp.abs(C) < fpmin
+        C, dC = xp.where(clampC, fpmin, C), xp.where(clampC, 0.0, dC)
         d, dd = 1 / D, -dD / (D * D)
         dh = dh * d * C + h * (dd * C + d * dC)
         h = h * d * C
@@ -322,7 +325,9 @@ def _cont_logs(b, mu, a):
 
 def log_p_detect_continuous(mu, threshold):
     """log P(N >= threshold) with a continuous threshold (photoelectrons): ``log P(threshold, mu)``, the regularized
-    lower incomplete gamma function; equal to :func:`log_p_detect` at integer thresholds."""
+    lower incomplete gamma function; equal to :func:`log_p_detect` at integer thresholds. JAX inputs are not
+    range-checked (they may be traced): a threshold outside [MIN_THRESHOLD, MAX_THRESHOLD] gives NaN or a wrong
+    value."""
     b, mu, a = _prep_cont(mu, threshold)
     return _cont_logs(b, mu, a)[0]
 
@@ -343,7 +348,7 @@ def d_log_p_continuous(mu, threshold):
 
 
 # --- pulse-efficiency turn-on ---------------------------------------------------------------------------------------
-_GH_X, _GH_W = np.polynomial.hermite.hermgauss(GH_NODES)
+_GL_X, _GL_W = np.polynomial.legendre.leggauss(GL_NODES)
 
 
 def _log1mexp(xp, x):
@@ -351,27 +356,68 @@ def _log1mexp(xp, x):
     return xp.log(-xp.expm1(xp.minimum(x, 0.0)))
 
 
+def _jitter_parts(b, mu, a0, w):
+    """E over a ~ Normal(a0, w), held in [MIN_THRESHOLD, MAX_THRESHOLD], of P(a, mu) and Q(a, mu): logs and the
+    derivatives of the logs in (mu, a0, w).
+
+    The mass outside the limits is exact (``Phi`` times P at the limit), the inside is a ``GL_NODES``-point
+    Gauss-Legendre rule on ``[L, U] = [max(MIN, a0 - 8 w), min(MAX, a0 + 8 w)]``: the integrand is smooth there (the
+    clip is at the ends, not inside). The derivatives in (a0, w) differentiate the Gaussian density under the integral
+    (Leibniz rule, with the moving ends), so they need no derivative of P in a."""
+    xp = b.xp
+    dt = mu.dtype
+    lo, hi = MIN_THRESHOLD, MAX_THRESHOLD
+    span = JITTER_SPAN
+    log_s2pi = float(0.5 * np.log(2 * np.pi))
+    L_free, U_free = a0 - span * w, a0 + span * w
+    L = xp.maximum(L_free, lo)
+    U = xp.minimum(U_free, hi)
+    half = 0.5 * (U - L)
+    x = xp.asarray(_GL_X, dt)
+    node = L[..., None] + half[..., None] * (x + 1)
+    zg = (node - a0[..., None]) / w[..., None]
+    lw_g = (xp.asarray(np.log(_GL_W), dt) + xp.log(half)[..., None] - 0.5 * zg * zg - log_s2pi
+            - xp.log(w)[..., None])
+    z_lo, z_hi = (lo - a0) / w, (hi - a0) / w
+    lw_lo, lw_hi = b.log_ndtr(z_lo), b.log_ndtr(-z_hi)
+    ninf = xp.full_like(L, -xp.inf)
+    nodes = xp.concatenate([node, xp.stack([xp.full_like(L, lo), xp.full_like(L, hi), L, U], -1)], -1)
+    lw = xp.concatenate([lw_g, xp.stack([lw_lo, lw_hi, ninf, ninf], -1)], -1)
+    G = node.shape[-1]
+    lX = _cont_core(b, xp.broadcast_to(mu[..., None], nodes.shape), nodes)
+    # d log(weight) / d a0 and d w for the value nodes (Gaussian density inside; Phi ratios outside)
+    r_lo = xp.exp(-0.5 * z_lo * z_lo - log_s2pi - lw_lo)        # phi / Phi at z_lo
+    r_hi = xp.exp(-0.5 * z_hi * z_hi - log_s2pi - lw_hi)        # phi(z_hi) / Phi(-z_hi)
+    ha = xp.concatenate([zg / w[..., None], xp.stack([-r_lo / w, r_hi / w], -1)], -1)
+    hw = xp.concatenate([(zg * zg - 1) / w[..., None], xp.stack([-r_lo * z_lo / w, r_hi * z_hi / w], -1)], -1)
+    # the moving ends: +f(U) U' - f(L) L', f = P(a) phi(z) / w
+    dU = (U_free < hi), (U_free < hi)
+    dL = (L_free > lo), (L_free > lo)
+    zU, zL = (U - a0) / w, (L - a0) / w
+    out = []
+    for lv, dmu in ((lX[0], lX[2]), (lX[1], lX[4])):
+        tot = b.logsumexp(lw + lv, axis=-1)
+        fin = xp.isfinite(tot)
+        tot_s = xp.where(fin, tot, 0.0)
+        wt = xp.where(fin[..., None], xp.exp(lw + lv - tot_s[..., None]), 0.0)
+        wv = wt[..., :G + 2]
+        d_mu = xp.sum(wt * dmu, -1)
+        fU = xp.where(fin, xp.exp(xp.minimum(lv[..., G + 3] - 0.5 * zU * zU - log_s2pi - xp.log(w) - tot_s, 50.0)), 0.0)
+        fL = xp.where(fin, xp.exp(xp.minimum(lv[..., G + 2] - 0.5 * zL * zL - log_s2pi - xp.log(w) - tot_s, 50.0)), 0.0)
+        d_a = xp.sum(wv * ha, -1) + xp.where(dU[0], fU, 0.0) - xp.where(dL[0], fL, 0.0)
+        d_w = xp.sum(wv * hw, -1) + xp.where(dU[1], span * fU, 0.0) + xp.where(dL[1], span * fL, 0.0)
+        out.append((tot, d_mu, d_a, d_w))
+    return out
+
+
 def _turn_on_parts(b, mu, a, width, log_ineff):
     """Per row (log p_seen, log p_miss) and their derivatives in (mu, threshold, width, log_inefficiency)."""
     xp = b.xp
-    dt = mu.dtype
     if width is None:
         lp, lq, pm, pa, qm, qa = _cont_core(b, mu, a)
         dpw = dqw = xp.zeros_like(mu)
     else:
-        x = xp.asarray(np.sqrt(2.0) * _GH_X, dt)
-        lw = xp.asarray(np.log(_GH_W / np.sqrt(np.pi)), dt)
-        node = a[..., None] + width[..., None] * x
-        inside = node >= MIN_THRESHOLD
-        node_c = xp.clip(node, MIN_THRESHOLD, MAX_THRESHOLD)
-        lpk, lqk, pmk, pak, qmk, qak = _cont_core(b, xp.broadcast_to(mu[..., None], node.shape), node_c)
-        pak, qak = xp.where(inside, pak, 0.0), xp.where(inside, qak, 0.0)   # the jitter floor is flat in a
-        lp = b.logsumexp(lw + lpk, axis=-1)
-        lq = b.logsumexp(lw + lqk, axis=-1)
-        wp = xp.exp(lw + lpk - lp[..., None])          # posterior node weights; sum to 1
-        wq = xp.exp(lw + lqk - lq[..., None])
-        pm, pa, dpw = (xp.sum(wp * pmk, -1), xp.sum(wp * pak, -1), xp.sum(wp * pak * x, -1))
-        qm, qa, dqw = (xp.sum(wq * qmk, -1), xp.sum(wq * qak, -1), xp.sum(wq * qak * x, -1))
+        (lp, pm, pa, dpw), (lq, qm, qa, dqw) = _jitter_parts(b, mu, a, width)
     if log_ineff is None:
         z = xp.zeros_like(mu)
         return (lp, lq), (xp.stack([pm, pa, dpw, z], -1), xp.stack([qm, qa, dqw, z], -1))
@@ -397,8 +443,8 @@ def _prep_turn_on(mu, threshold, width, log_inefficiency):
     le = next(rest) if log_inefficiency is not None else None
     if not b.jax:
         _prep_cont(mu, a)
-        if w is not None and (np.any(w < 0) or not np.all(np.isfinite(w))):
-            raise ValueError("the turn-on width must be finite and >= 0")
+        if w is not None and (np.any(w <= 0) or not np.all(np.isfinite(w))):
+            raise ValueError("the turn-on width must be finite and > 0 (use None for no jitter)")
         if le is not None and np.any(le >= 0):
             raise ValueError("log_inefficiency must be < 0 (use None for a full plateau)")
     return b, mu, a, w, le
@@ -409,9 +455,10 @@ def turn_on_logs(mu, threshold, *, width=None, log_inefficiency=None):
 
         p_seen = (1 - eps) E_{a ~ Normal(threshold, width)} [P(a, mu)],    p_miss = 1 - p_seen,
 
-    the continuous-threshold detection probability averaged over a Gaussian threshold jitter (``GH_NODES``-point
-    Gauss-Hermite, about 2e-5 relative where the threshold is several widths above the light, 1e-7 near the
-    turn-on; nodes below ``MIN_THRESHOLD`` are held there) times a plateau ``1 - eps``,
+    the continuous-threshold detection probability averaged over a Gaussian threshold jitter ``width > 0``, the
+    jittered threshold held in [MIN_THRESHOLD, MAX_THRESHOLD] (the mass beyond each limit exactly, the inside by
+    ``GL_NODES``-point Gauss-Legendre over +- 8 widths: 1e-15 absolute, 1e-8 relative above 1e-12), times a
+    plateau ``1 - eps``,
     ``eps = exp(log_inefficiency)``. ``width=None`` (no jitter) and ``log_inefficiency=None`` (full plateau) skip
     those terms. NumPy or JAX; under JAX every argument is differentiable."""
     b, mu, a, w, le = _prep_turn_on(mu, threshold, width, log_inefficiency)
@@ -452,7 +499,8 @@ def turn_on_nll(mu, threshold, seen, *, width=None, log_inefficiency=None, grad=
         return -(xp.where(s > 0, s * ls, 0.0) + xp.where(s < 1, (1 - s) * lm, 0.0))
     (ls, lm), (ds, dm) = _turn_on_parts(b, mu, a, w, le)
     s = np.broadcast_to(np.asarray(seen, np.float64), ls.shape)
-    nll = -(np.where(s > 0, s * ls, 0.0) + np.where(s < 1, (1 - s) * lm, 0.0))
+    ls_s, lm_s = np.where(s > 0, ls, 0.0), np.where(s < 1, lm, 0.0)       # no 0 * -inf
+    nll = -(np.where(s > 0, s * ls_s, 0.0) + np.where(s < 1, (1 - s) * lm_s, 0.0))
     if not grad:
         return nll
     g = -(np.where(s > 0, s, 0.0)[..., None] * ds + np.where(s < 1, 1 - s, 0.0)[..., None] * dm)
@@ -465,7 +513,7 @@ def log_p_borel_at_least(lam, threshold, *, kmax=None):
     dark-pulse charge in photoelectrons), at a continuous threshold. Between integers the threshold is dithered,
     ``N + U >= threshold`` with ``U ~ Uniform(0, 1)``, so the survival is linear between the integer values
     ``S(k) = P(N >= k)``. ``kmax`` (static) bounds the integer thresholds; NumPy takes ``ceil(max threshold)``, JAX
-    callers with a traced threshold must give it."""
+    callers with a traced threshold must give it (thresholds above it are held at ``kmax``: not checked under JAX)."""
     from .spectra import borel_pmf
     b = backend(lam, threshold)
     lam, t = floating(b, lam, threshold)
