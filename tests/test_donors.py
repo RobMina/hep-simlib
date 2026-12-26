@@ -280,6 +280,27 @@ def test_ranked_pick_is_the_lexsort_rank(x64, dtype, k, w):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
+def test_ranked_pick_orders_signed_zeros_inf_nan_and_one_column(x64, dtype):
+    """ranked_pick_jax on hand-built rows: -0.0 ties 0.0 (then row, then position), inf after every finite, NaN (any
+    sign) after inf and among NaNs by row then position; every pick; a one-entry window."""
+    import jax.numpy as jnp
+    nan, inf = np.nan, np.inf
+    d2 = np.array([[nan, inf, -nan, 0.0, -0.0, 2.0, -inf],
+                   [0.0, -0.0, 0.0, -0.0, inf, nan, inf],
+                   [nan, nan, nan, inf, nan, 1.0, nan]], dtype)
+    rows = np.array([[3, 0, 1, 5, 5, 0, 9],
+                     [2, 2, 1, 2, 0, 0, 0],
+                     [4, 1, 1, 7, 0, 3, 1]], np.int64)
+    for pick in range(d2.shape[1]):
+        p = np.full(len(d2), pick)
+        expect = np.asarray(jnp.lexsort((jnp.asarray(rows), jnp.asarray(d2)), axis=1))[:, pick]
+        got = np.asarray(D.ranked_pick_jax(jnp.asarray(d2), jnp.asarray(rows), jnp.asarray(p), d2.shape[1]))
+        np.testing.assert_array_equal(got, expect, err_msg=f"pick {pick}")
+    np.testing.assert_array_equal(np.asarray(D.ranked_pick_jax(jnp.asarray(d2[:, :1]), jnp.asarray(rows[:, :1]),
+                                                               jnp.zeros(3, np.int64), 8)), [0, 0, 0])
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("k", (1, 3))
 def test_nearest_centered_device_matches_host_and_window(x64, k, dtype):
     """nearest_centered_jax: same donors as the host rule (also under jit); exact k nearest when the group fits in

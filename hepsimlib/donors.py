@@ -338,11 +338,12 @@ SELECT_MAX_K = 32   # ranked picks with k up to this select the k nearest pass b
 
 
 def ranked_pick_jax(d2, rows, pick, k):
-    """Window position (M,) of each query's ``pick``-th entry (0-based, ``pick < min(k, window)``) in the order of
-    (distance, row, position): the position ``jnp.lexsort((rows, d2), axis=1)[:, pick]`` gives, with JAX's float
-    order (-0.0 equal to 0.0, every NaN after inf), for any d2 (M, window) and rows (M, window). For ``k`` up to
+    """Window position (M,) of each query's ``pick``-th entry in the order of (distance, row, position): the position
+    ``jnp.lexsort((rows, d2), axis=1)[:, pick]`` gives, with JAX's float order (-0.0 equal to 0.0, every NaN after
+    inf), for floating d2 (M, window >= 1) and integer rows (M, window). Precondition (not checked):
+    ``0 <= pick < min(k, window)``; the selection returns position 0 for a pick beyond its passes. For ``k`` up to
     :data:`SELECT_MAX_K` it takes ``min(k, window)`` passes, each removing the first entry of the smallest (distance,
-    row), instead of sorting the window: the same position, at a cost linear in the window. ``k`` is static."""
+    row), instead of sorting the window: the same position, at a cost of about k x window. ``k`` is static."""
     import jax
     import jax.numpy as jnp
     w = d2.shape[1]
