@@ -1,7 +1,10 @@
 """Likelihood templates for fits that stop before digitization (spec: docs/calibration.md, 2.3).
 
     detection   detection as a probability: log P(N >= threshold) and log P(N < threshold) for a Poisson expected
-                count, stable at both ends, with analytic derivatives; a seen/silent Bernoulli NLL
+                count, stable at both ends, with analytic derivatives; a seen/silent Bernoulli NLL; a continuous
+                effective threshold (regularized incomplete gamma, exact derivatives in the threshold), the
+                pulse-efficiency turn-on (threshold jitter, plateau), the Borel dark-pulse tail at a continuous
+                threshold, and the background remainder after the physics rates (censored at zero)
     censored    the censored per-crossing (seen/silent) likelihood of a log-normal charge and a Gaussian time with
                 walk, fitted widths, analytic NumPy gradient; its expected (Fisher) information per crossing
     spectra     single-photoelectron dark-pulse charge spectra with a Borel cross-talk chain, and the delay spectrum
@@ -19,6 +22,7 @@ from .arrival import (ExpGaussDelay, ExponentialDelay, TabulatedDelay, arrival_l
                       first_arrival_logpdf, first_arrival_nll)
 from .coincidence import p_at_least, p_at_least_k, poisson_binomial  # noqa: F401
 from .censored import CrossingPrediction, Selection, censored_information, censored_nll, p_selected  # noqa: F401
-from .detection import (d_log_p_detect, d_log_p_miss, detection_nll, log_p_detect, log_p_miss,  # noqa: F401
-                        p_detect)
+from .detection import (Remainder, d_log_p_continuous, d_log_p_detect, d_log_p_miss, detection_nll,  # noqa: F401
+                        fit_remainder, log_p_borel_at_least, log_p_detect, log_p_detect_continuous, log_p_miss,
+                        log_p_miss_continuous, p_detect, remainder_nll, turn_on_logs, turn_on_nll)
 from .spectra import borel_pmf, delay_spectrum, spe_spectrum  # noqa: F401

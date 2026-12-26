@@ -141,6 +141,13 @@ probabilities and the censored likelihood, because those are the ones NumPy user
 likelihood.log_p_detect(mu, threshold)          # log P(N >= threshold), N ~ Poisson(mu), integer threshold; stable at both ends
 likelihood.log_p_miss(mu, threshold)            # log P(N < threshold)
 likelihood.detection_nll(mu, threshold, seen)   # Bernoulli seen/silent with p = P(N >= threshold)
+likelihood.log_p_detect_continuous(mu, a)      # continuous threshold a in [0.5, 300]: log P(a, mu), regularized incomplete gamma
+likelihood.d_log_p_continuous(mu, a)           # analytic d/d mu and d/d a of log P and log Q (NumPy)
+likelihood.turn_on_logs(mu, a, width=w, log_inefficiency=le)   # turn-on: (1 - eps) E_{a' ~ N(a, w)} P(a', mu)
+likelihood.turn_on_nll(mu, a, seen, width=w, log_inefficiency=le, grad=True)   # seen/silent; d/d(mu, a, w, le)
+likelihood.log_p_borel_at_least(lam, a, kmax=K)   # dark-pulse (Borel cross-talk chain) tail, dithered between integers
+likelihood.remainder_nll(n, exposure, known_rate, template_rate, scale)   # Poisson off-track pulse counts
+likelihood.fit_remainder(n, exposure, known_rate, template_rate)   # shared scale >= 0, censored at 0, interval, limit
 
 pred = likelihood.CrossingPrediction(mu_logq, mu_t, log_sigma_q, log_sigma_t, walk, logq_ref)
 sel  = likelihood.Selection(log_threshold, t_lo, t_hi)
@@ -152,6 +159,18 @@ delay = likelihood.TabulatedDelay(edges, pdf)    # piecewise-constant density, p
 delay = likelihood.ExponentialDelay(tau);  likelihood.ExpGaussDelay(tau, sigma)    # analytic CDFs
 ```
 
+- **Continuous threshold and turn-on.** A fitted threshold is continuous. `P(N >= a)` is extended between integers
+  by the regularized incomplete gamma function `P(a, mu)`, exact at integers. Its generative model is the arrival of
+  the a-th photoelectron of a unit-rate process (`Gamma(a, 1) <= mu`). Both logs are computed without cancellation
+  (power series where `mu < a + 1`, continued fraction elsewhere), and the derivatives in `mu` and `a` are carried
+  through the same loops, so JAX has an exact custom JVP and NumPy an analytic gradient. The turn-on averages it over
+  a Gaussian threshold jitter held in [0.5, 300] PE (the mass beyond each limit exactly, the inside by 32-point
+  Gauss-Legendre over +-8 widths) and multiplies by a plateau `1 - eps`. The dark-pulse tail uses
+  the Borel distribution of one avalanche, dithered (`N + U >= a`) between integers.
+- **Background remainder.** Off-track pulse counts are Poisson with
+  `exposure * (known_rate + scale * template_rate)`: the physics (dark counts above threshold, afterpulses) first,
+  the empirical template only for what remains. `fit_remainder` returns the shared `scale >= 0`, whether it is
+  censored at zero, the profile interval and the one-sided upper limit.
 - **Censored crossing** (seen or silent per expected crossing). The log charge is Normal with mean `mu_logq` and
   width `sigma_q`. The time given the charge is Normal with mean `mu_t - walk (logq - logq_ref)` and width
   `sigma_t`. A crossing is selected if `logq >= log_threshold` and `t_lo <= t <= t_hi`. A seen crossing contributes
@@ -226,7 +245,7 @@ All synthetic, offline, in float32 and float64 where a dtype enters, NumPy-only 
 | fit | the block covariance and the nuisance errors equal the dense inverse (rtol 1e-8, f64); CRB errors agree with the spread over 200 seeds (pull std within 1 ± 0.15) |
 | fit | `jacfwd` at float32 with highest precision agrees with float64 to 1e-5 relative; FD Jacobian without JAX agrees with `jacfwd` |
 | testing | the harness passes on correct gradients and fails on a gradient off by 1e-3 relative (f64), in both dtypes; closure pulls are N(0, 1) on a toy; a mismatch closure reports a bias it does not assert |
-| likelihood | detection probability equals the direct Poisson sum and is stable at `mu` from 1e-6 to 1e4; censored probabilities integrate to 1 (seen density + miss); analytic gradients match FD to 1e-7 (f64); the order-statistic CDF matches a Monte Carlo of sampled arrivals; the expected gradient is zero at truth |
+| likelihood | detection probability equals the direct Poisson sum and is stable at `mu` from 1e-6 to 1e4; the continuous threshold equals SciPy's incomplete gamma (1e-9), the integer form at integers, and its analytic derivatives FD; the turn-on equals quadrature over the jitter and closes on sampled rows; the remainder interval has its nominal coverage; censored probabilities integrate to 1 (seen density + miss); analytic gradients match FD to 1e-7 (f64); the order-statistic CDF matches a Monte Carlo of sampled arrivals; the expected gradient is zero at truth |
 | forecast | `censored_information` equals a direct 2D quadrature of the score outer product (seen region + miss term) to 2e-7, the closed form without censoring, and a Monte Carlo of sampled outcomes; spectra are normalised (Borel mass, first-arrival law), NumPy = JAX in both dtypes, gradients = FD; `profile_blocks` equals the dense inverse (fixed nuisances = deleted rows); the joint-versus-sequential rule on toys with weak and strong coupling |
 | expected | interpolation reproduces the nodes and is linear between them; the policy at the edges; counts and binned times equal the mean of sampled photons in a toy detector (closure); float32 and float64 agree; FD of position, yield and channel-scale gradients |
 
