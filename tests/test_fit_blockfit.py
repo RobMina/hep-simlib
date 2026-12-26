@@ -75,12 +75,16 @@ def test_block_terms_equal_the_dense_hessian(x64, dtype):
 def test_fit_equals_a_dense_newton_fit(x64):
     fn, theta, nu = poisson_toy(seed=2)
     terms, value = BL.jax_objective(fn)
-    res = BL.fit_blocks(terms, value, np.zeros_like(theta), np.zeros_like(nu))
+    res = BL.fit_blocks(terms, value, np.zeros_like(theta), np.zeros_like(nu), tol=1e-14)
     assert res.converged, res.message
     th_d, nu_d, cov_d = _dense_newton(fn, np.zeros_like(theta), np.zeros_like(nu))
-    np.testing.assert_allclose(res.theta, th_d, rtol=0, atol=1e-9)
-    np.testing.assert_allclose(res.nu, nu_d, rtol=0, atol=1e-9)
-    np.testing.assert_allclose(res.cov, cov_d, rtol=1e-8, atol=1e-14)
+    # the block fit stops at a Newton decrement <= tol, the dense reference after 40 full steps: compare in units of
+    # each parameter's error (a decrement of 1e-14 leaves offsets of order 1e-7 sigma)
+    sig_t = np.sqrt(np.diag(cov_d))
+    sig_n = np.sqrt(np.einsum("bii->bi", res.cov_blocks))
+    assert np.max(np.abs(res.theta - th_d) / sig_t) < 1e-6
+    assert np.max(np.abs(res.nu - nu_d) / sig_n) < 1e-6
+    np.testing.assert_allclose(res.cov, cov_d, rtol=1e-6, atol=1e-14)
     # the block covariances are the diagonal blocks of the dense inverse
     import jax
     import jax.numpy as jnp
@@ -89,7 +93,7 @@ def test_fit_equals_a_dense_newton_fit(x64):
     Hinv = np.linalg.inv(np.asarray(jax.hessian(lambda x: jnp.sum(fn(x[:p], x[p:].reshape(Bn, m))))(x)))
     for b in (0, 7, Bn - 1):
         sl = slice(p + b * m, p + (b + 1) * m)
-        np.testing.assert_allclose(res.cov_blocks[b], Hinv[sl, sl], rtol=1e-8, atol=1e-14)
+        np.testing.assert_allclose(res.cov_blocks[b], Hinv[sl, sl], rtol=1e-8, atol=1e-14)  # same point
 
 
 def test_linear_gaussian_fit_is_the_least_squares_solution(x64):
