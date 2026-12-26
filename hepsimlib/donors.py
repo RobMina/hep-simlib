@@ -335,7 +335,7 @@ def key_pool_jax(sorted_key, key_order, key, start, count, query, k, iters, *, u
 
 
 def nearest_in_window_jax(sorted_key, sorted_rows, start, count, query, max_distance, window, iters, metric,
-                          uniform, *, k=1, argmin=True):
+                          uniform, *, k=1, argmin=True, window_tiers=None):
     """Device nearest donor: (row, far) per query among the rows of its group within ``max_distance`` in key.
 
     A group's rows sorted by (key, row) are ``sorted_rows[start:start + count]`` with keys ``sorted_key``
@@ -347,22 +347,42 @@ def nearest_in_window_jax(sorted_key, sorted_rows, start, count, query, max_dist
     ``k=1, argmin=True``: the nearest, ties to the lowest row; otherwise the k nearest by (distance, row), one picked by
     ``min(floor(u m), m - 1)``, m = min(k, count). ``far``: the pick is farther than max_distance (Python float),
     beyond the window, or the group is empty. ``iters`` as :func:`segment_searchsorted_jax` for the largest group.
+    ``window_tiers`` (static, k=1 with argmin only; None: the full window): smaller widths, ascending; the call runs at
+    the smallest of them (or ``window``) that holds its widest key window, max(hi - lo) over the queries, with the
+    same results bit for bit (the columns it drops are past every query's window, so they only hold +inf). The
+    [M, window] distance and select arrays then shrink with the call's occupancy, which pays where they run one
+    element after another (a CPU backend); a GPU keeps the single width.
     """
+    import jax
     import jax.numpy as jnp
     lo = segment_searchsorted_jax(sorted_key, start, start + count, query - max_distance, "left", iters)
     hi = segment_searchsorted_jax(sorted_key, start, start + count, query + max_distance, "right", iters)
-    idx = lo[:, None] + jnp.arange(window)
-    inwin = idx < hi[:, None]
-    ci = jnp.clip(idx, 0, sorted_key.shape[0] - 1)
-    d2 = jnp.where(inwin, jnp.maximum(metric(ci), 0.0), jnp.inf)
-    rows = sorted_rows[ci]
     if k == 1 and argmin:
-        # the nearest, ties to the lowest row: the same row as the sort below without sorting the window
-        d2c = jnp.min(d2, axis=1)
-        tie = (d2 == d2c[:, None]) & inwin
-        nearest = jnp.min(jnp.where(tie, rows, jnp.iinfo(rows.dtype).max), axis=1)
+        def nearest_at(w):
+            # the nearest, ties to the lowest row: the same row as the sort below without sorting the window
+            idx = lo[:, None] + jnp.arange(w)
+            inwin = idx < hi[:, None]
+            ci = jnp.clip(idx, 0, sorted_key.shape[0] - 1)
+            d2 = jnp.where(inwin, jnp.maximum(metric(ci), 0.0), jnp.inf)
+            rows = sorted_rows[ci]
+            d2c = jnp.min(d2, axis=1)
+            tie = (d2 == d2c[:, None]) & inwin
+            return jnp.min(jnp.where(tie, rows, jnp.iinfo(rows.dtype).max), axis=1), d2c
+
+        widths = tuple(sorted({int(t) for t in (window_tiers or ()) if 0 < int(t) < window} | {int(window)}))
+        if len(widths) == 1:
+            nearest, d2c = nearest_at(widths[0])
+        else:
+            need = jnp.max(hi - lo, initial=0)
+            branch = jnp.searchsorted(jnp.asarray(widths), need, side="left")
+            nearest, d2c = jax.lax.switch(branch, [lambda w=w: nearest_at(w) for w in widths])
         pick = jnp.zeros_like(count)
     else:
+        idx = lo[:, None] + jnp.arange(window)
+        inwin = idx < hi[:, None]
+        ci = jnp.clip(idx, 0, sorted_key.shape[0] - 1)
+        d2 = jnp.where(inwin, jnp.maximum(metric(ci), 0.0), jnp.inf)
+        rows = sorted_rows[ci]
         rank = jnp.lexsort((rows, d2), axis=1)
         m = jnp.minimum(k, count)
         pick = jnp.minimum((uniform * m).astype(jnp.int64), jnp.maximum(m - 1, 0))

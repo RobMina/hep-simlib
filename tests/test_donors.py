@@ -1,4 +1,6 @@
 """hepsimlib.donors: cells, nearest occupied cells, draws, key pools, nearest donors and CSR gathers; NumPy vs JAX."""
+from functools import partial
+
 import numpy as np
 import pytest
 
@@ -248,6 +250,45 @@ def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
     np.testing.assert_array_equal(far, host_far)
     np.testing.assert_array_equal(row[~far], host[~far])
     assert np.all(far[slot < 0])
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_nearest_in_window_tiers_are_bit_for_bit(x64, dtype):
+    """window_tiers (k=1, argmin): the call runs at the smallest width holding its widest key window; rows and far
+    equal the full window's bit for bit, for calls whose widest window picks each tier (one query, a few, all)."""
+    import jax
+    import jax.numpy as jnp
+    rng = np.random.default_rng(12)
+    lib_group, q_group = _groups(rng)
+    lib, q = _points(rng, len(lib_group), dtype), _points(rng, len(q_group), dtype)
+    u = rng.random(len(q))
+    max_distance = 4.0
+    codes, group = np.unique(lib_group, axis=0, return_inverse=True)
+    order, start, count, ks, window = D.window_table(group.reshape(-1), lib[:, 0], len(codes), max_distance)
+    assert window >= 8
+    slot = np.array([next((j for j, c in enumerate(codes) if np.array_equal(c, g)), -1) for g in q_group])
+    st = np.where(slot >= 0, start[np.maximum(slot, 0)], 0)
+    ct = np.where(slot >= 0, count[np.maximum(slot, 0)], 0)
+    iters = int(count.max()).bit_length() + 1
+    other = jnp.asarray(lib[order, 1])
+    tiers = (1, 2, window // 4, window // 2)
+
+    def run(tiers_, ks_, order_, st_, ct_, qx, qy, u_):
+        def metric(ci):
+            return (qx[:, None] - ks_[ci]) ** 2 + (qy[:, None] - other[ci]) ** 2
+        return D.nearest_in_window_jax(ks_, order_, st_, ct_, qx, max_distance, window, iters, metric, u_,
+                                       window_tiers=tiers_)
+    full_run, tier_run = jax.jit(partial(run, None)), jax.jit(partial(run, tiers))
+    n = len(q)
+    for pick in (np.arange(n), np.arange(min(n, 5)), np.array([int(np.argmin(np.where(ct > 0, ct, 1 << 30)))]),
+                 np.flatnonzero(ct == 0)[:3]):
+        if not len(pick):
+            continue
+        args = [jnp.asarray(a[pick]) for a in (st, ct, q[:, 0], q[:, 1], u)]
+        a = full_run(jnp.asarray(ks), jnp.asarray(order), *args)
+        b = tier_run(jnp.asarray(ks), jnp.asarray(order), *args)
+        for x, y in zip(a, b):
+            assert np.asarray(x).tobytes() == np.asarray(y).tobytes(), len(pick)
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
