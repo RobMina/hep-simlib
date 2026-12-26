@@ -73,6 +73,11 @@ res = fit.fit_channels(problem, theta0, *, method="gn" | "lbfgs", profile="close
 # model(theta, aux) -> dict(charge=M [n], time=T [n]); coupled=True: model(theta, aux, log_gain_rows, offset_rows)
 # res: theta, log_gain [C], offset [C], their errors, cov_theta, gauge_shift, gauge_nll_change
 
+terms, value = fit.jax_objective(fn, dtype=np.float64)               # fn(theta [p], nu [B, m]) -> NLL or terms [B]
+res = fit.fit_blocks(terms, value, theta0, nu0, fixed=None, fixed_blocks=None, value_noise=0.0)
+# res: theta, nu [B, m], nll, converged, cov (theta, blocks marginalised), cov_blocks [B, m, m], terms
+bt = fit.block_terms(fn, theta, nu)                                    # NLL, g_t, g_n, H_tt, H_tn, H_nn (exact)
+
 cov = fit.covariance(info, fixed=None)                                 # inverse of the free block, NaN if singular
 T = fit.mean_gauge_matrix(n_global, n_channels, n_kinds=2)            # report channel terms as mean + centred
 cov_reported = fit.transform(cov, T)
@@ -104,6 +109,12 @@ cov, nu_err = fit.channel_crb(problem, theta, nu, gauge=...)          # theta co
   - **Coupled case.** When a term couples them (time walk on the charge), each channel has a 2 × 2 block. The
     step is the full Gauss-Newton step on `(theta, g, o)`, with the per-channel blocks eliminated by the Schur
     complement: `S = H_tt - sum_c H_tc H_cc^-1 H_ct`.
+- **Nuisance blocks of any size.** `fit_blocks` takes an objective that is a sum over blocks sharing `theta`, each
+  with its own `m` nuisances (a per-event track, a per-channel response with more than two terms). `block_terms` gets
+  the exact Hessian blocks of a JAX objective from `p + m` Hessian-vector products (all blocks at once, since they do
+  not couple). The damped Newton step and the covariance eliminate the blocks by the Schur complement, as for the
+  coupled channel model. Per-block terms are summed in float64 on the host; with a float32 forward, `value_noise`
+  stops the fit when the predicted decrease is below the NLL's rounding noise.
 - **Gauge.** If `theta` holds a global scale (or a global time) that is degenerate with the gains (offsets), it is
   frozen during the fit. At the end, `mean(g)` (`mean(o)`) is moved into it, so that the reported channel terms sum
   to zero. Weighted gauges (`gauge(..., weights=...)`) avoid the Jensen bias of an equal-weight mean log gain on
