@@ -39,7 +39,7 @@ BlockTerms = ChannelBlocks
 """NLL, gradients ``g_t`` [p], ``g_n`` [B, m] and the block-arrow matrix ``H_tt``, ``H_tn``, ``H_nn`` (float64)."""
 
 
-def _tangent_hvp(fn, dtype):
+def _tangent_hvp(fn):
     import jax
     import jax.numpy as jnp
 
@@ -66,7 +66,7 @@ def block_terms(fn, theta, nu, *, dtype=np.float64, _compiled=None):
     import jax.numpy as jnp
 
     d = B.check_dtype(dtype, "rev")
-    hvp, value = _compiled if _compiled is not None else _tangent_hvp(fn, d)
+    hvp, value = _compiled if _compiled is not None else _tangent_hvp(fn)
     th = jnp.asarray(np.asarray(theta, np.float64).astype(d))
     nu = np.asarray(nu, np.float64)
     if nu.ndim != 2:
@@ -103,7 +103,7 @@ def jax_objective(fn, *, dtype=np.float64):
     import jax.numpy as jnp
 
     d = B.check_dtype(dtype, "rev")
-    compiled = _tangent_hvp(fn, d)
+    compiled = _tangent_hvp(fn)
 
     def terms(theta, nu):
         return block_terms(fn, theta, nu, dtype=d, _compiled=compiled)
@@ -217,7 +217,11 @@ def fit_blocks(terms, value, theta0, nu0, *, fixed=None, fixed_blocks=None, max_
     ``(H + lam D) delta = -g`` by Schur elimination of the blocks (``D`` the positive diagonal of ``H``); a trial whose
     value is not finite or not lower, or whose system is not positive definite, is rejected and ``lam`` raised.
     Converged when the Newton decrement ``0.5 g^T H^-1 g`` (the predicted NLL decrease) is at most ``tol``, or at most
-    ``value_noise``, the rounding noise of the NLL (a float32 forward: a smaller decrease cannot be verified). With ``covariance``, ``cov`` is the
+    ``value_noise``, the rounding noise of the NLL (a float32 forward: a smaller decrease cannot be verified; take
+    about ``eps(dtype) * sum |per-block NLL|``). A fit whose trials are all rejected while the decrement is within
+    ``10 * value_noise`` also counts as converged (at the noise). ``decrement`` and each ``history`` entry's
+    ``decrement`` are the Newton decrement at the point before that step; ``res.decrement`` on convergence is the
+    one at the returned point. With ``covariance``, ``cov`` is the
     inverse of the Schur complement at the optimum (``theta`` covariance with the nuisances marginalised) and
     ``cov_blocks`` the blocks' marginal covariances (None where the matrix is not positive definite)."""
     theta = np.array(theta0, np.float64, copy=True).reshape(-1)
@@ -254,7 +258,7 @@ def fit_blocks(terms, value, theta0, nu0, *, fixed=None, fixed_blocks=None, max_
             if ok:
                 trial = theta.copy()
                 trial[free] += dt
-                tnu = nu + dn
+                tnu = np.where(nfree, nu + dn, nu)     # held nuisances bit for bit (also -0.0)
                 with _quiet():
                     ft = value(trial, tnu)
                 if np.isfinite(ft) and ft < bt.nll:
@@ -265,21 +269,20 @@ def fit_blocks(terms, value, theta0, nu0, *, fixed=None, fixed_blocks=None, max_
                         break
             rejected += 1
             consecutive += 1
-            lam *= damping_up
+            lam = max(lam * damping_up, 1e-6)        # damping = 0 still climbs after a rejection
         if not accepted:
-            message = "no acceptable step (damping exhausted)"
+            if value_noise > 0 and dec <= 10 * value_noise:
+                converged, message = True, "no verifiable decrease: the decrement is within 10 x value_noise"
+            else:
+                message = "no acceptable step (damping exhausted)"
             it -= 1
             break
         consecutive = 0
         lam = max(lam * damping_down, 1e-12)
-        drop = bt.nll - tb.nll
         theta, nu, bt = trial, tnu, tb
         history.append(dict(iteration=it, nll=bt.nll, decrement=dec, damping=lam))
         if callback is not None:
             callback(it, theta, nu, bt)
-        if drop <= tol * max(1.0, abs(bt.nll)) and dec <= 1e3 * tol:
-            converged, message = True, "NLL change below tol"
-            break
     res = BlockFitResult(theta, nu, float(bt.nll), converged, it, rejected, message, held, hb, float(dec),
                          terms=bt, history=history)
     if covariance:

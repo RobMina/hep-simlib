@@ -314,39 +314,53 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
 
 
 def censored_charge_nll(mu_logq, log_sigma_q, log_threshold, seen, logq=None, *, p_bkg=0.0, bkg_mu_logq=0.0,
-                        bkg_log_sigma_q=0.0):
+                        bkg_log_sigma_q=0.0, threshold_width=0.0):
     """Per-channel NLL of a charge-only seen/silent observation with an in-gate background admixture.
 
     The charge part of :func:`censored_nll` without the time (a selection that gates the time but does not fit it):
-    the signal's log charge is ``Normal(mu_logq, sigma_q)`` and it is seen when ``log q >= log_threshold``. A
-    background pulse (noise, an accidental hit) falls into the gate with probability ``p_bkg`` and is seen in place of a
-    missed signal, its log charge ``Normal(bkg_mu_logq, bkg_sigma_q)`` restricted to the selection::
+    the signal's log charge is ``Normal(mu_logq, sigma_q)`` and a pulse of log charge ``x`` is seen with probability
+    ``T(x) = Phi((x - log_threshold) / w)``, ``w = threshold_width`` (``w = 0``: the hard cut ``x >= log_threshold``,
+    where the seen density is used as given, i.e. the data are assumed to hold no seen charge below the threshold). A
+    background pulse (noise, an accidental hit) that passes the threshold falls into the gate with probability ``p_bkg``
+    (0 <= p_bkg < 1; the probability of a passing pulse, not the raw in-gate rate) and is seen in place of a missed
+    signal, its log charge ``Normal(bkg_mu_logq, bkg_sigma_q)`` restricted to passing pulses::
 
-        seen:   L = N(log q; mu, sigma_q) + Phi(a) p_bkg N(log q; mu_b, sigma_b) / Phi(-a_b)
+        seen:   L = T(log q) [N(log q; mu, sigma_q) + Phi(a) p_bkg N(log q; mu_b, sigma_b) / Phi(-a_b)]
         silent: L = Phi(a) (1 - p_bkg)
-        a = (log_threshold - mu) / sigma_q,  a_b = (log_threshold - mu_b) / sigma_b
+        a = (log_threshold - mu) / sqrt(sigma_q^2 + w^2),  a_b = (log_threshold - mu_b) / sqrt(sigma_b^2 + w^2)
 
-    (a signal and a background pulse together count as the signal). With ``p_bkg = 0`` it is the censored log-normal
-    charge likelihood: a seen channel the signal cannot reach (``mu`` far below the threshold) then costs its whole
-    Gaussian tail, which is what the background term is for. NumPy or JAX (the input dtype, differentiable), every
-    argument broadcast; ``logq`` is read on seen channels only."""
+    (a signal and a background pulse together count as the signal). With a floated threshold use ``w > 0``: under the
+    hard cut the NLL falls monotonically as the threshold rises towards the smallest seen charge (the information is
+    only in the missing indicator), so the threshold has no interior optimum. With ``p_bkg = 0`` it is the censored
+    log-normal charge likelihood: a seen channel the signal cannot reach (``mu`` far below the threshold) then costs its
+    whole Gaussian tail, which is what the background term is for. NumPy or JAX (the input dtype, differentiable, also
+    in ``p_bkg`` at 0 except on seen channels the background dominates), every argument broadcast; ``logq`` is read on
+    seen channels only."""
     logq = np.nan if logq is None else logq
-    b = backend(mu_logq, log_sigma_q, log_threshold, logq, p_bkg, bkg_mu_logq, bkg_log_sigma_q)
+    b = backend(mu_logq, log_sigma_q, log_threshold, logq, p_bkg, bkg_mu_logq, bkg_log_sigma_q, threshold_width)
     xp = b.xp
-    mq, lsq, lthr, lq, pb, mb, lsb = floating(b, mu_logq, log_sigma_q, log_threshold, logq, p_bkg, bkg_mu_logq,
-                                              bkg_log_sigma_q)
+    mq, lsq, lthr, lq, pb, mb, lsb, w = floating(b, mu_logq, log_sigma_q, log_threshold, logq, p_bkg, bkg_mu_logq,
+                                                 bkg_log_sigma_q, threshold_width)
     s = xp.asarray(seen, bool)
     lq_s = xp.where(s, lq, mq)
+    w2 = w * w
     z = (lq_s - mq) / xp.exp(lsq)
     log_sig = -0.5 * z * z - lsq - LOG_SQRT_2PI
-    a = xp.clip((lthr - mq) / xp.exp(lsq), -CLIP, CLIP)
+    a = xp.clip((lthr - mq) / xp.sqrt(xp.exp(2 * lsq) + w2), -CLIP, CLIP)
     log_miss = b.log_ndtr(a)
-    has_b = pb > 0
-    pb_s = xp.where(has_b, pb, 1.0)
     zb = (lq_s - mb) / xp.exp(lsb)
-    ab = xp.clip((lthr - mb) / xp.exp(lsb), -CLIP, CLIP)
-    log_bkg = log_miss + xp.log(pb_s) - 0.5 * zb * zb - lsb - LOG_SQRT_2PI - b.log_ndtr(-ab)
-    log_bkg = xp.where(has_b, log_bkg, -xp.inf)
-    seen_term = -xp.logaddexp(log_sig, log_bkg)
-    silent_term = -(log_miss + xp.where(has_b, xp.log1p(-xp.where(has_b, pb, 0.0)), 0.0))
+    ab = xp.clip((lthr - mb) / xp.sqrt(xp.exp(2 * lsb) + w2), -CLIP, CLIP)
+    soft = w > 0
+    log_turn_on = xp.where(soft, b.log_ndtr(xp.clip((lq_s - lthr) / xp.where(soft, w, 1.0), -CLIP, CLIP)), 0.0)
+    # d = log of X / N_sig, X = Phi(a) N(log q; mu_b, sigma_b) / Phi(-a_b) the background density without p_bkg:
+    # seen NLL = -log T - log N_sig - log(1 + p_bkg e^d), smooth in p_bkg at 0 where d <= 0 (d/dp_bkg = -e^d there;
+    # +1 on silent channels). Where d > 0 it is written d + log(p_bkg + e^-d), which at p_bkg = 0 is the signal alone.
+    d = log_miss - 0.5 * zb * zb - lsb - LOG_SQRT_2PI - b.log_ndtr(-ab) - log_sig
+    small = d <= 0
+    term_a = xp.log1p(pb * xp.exp(xp.where(small, d, 0.0)))
+    d_b = xp.where(small, 1.0, d)
+    has_b = pb > 0
+    term_b = xp.where(has_b, d_b + xp.log(xp.where(has_b, pb, 1.0) + xp.exp(-d_b)), 0.0)
+    seen_term = -(log_turn_on + log_sig + xp.where(small, term_a, term_b))
+    silent_term = -(log_miss + xp.log1p(-pb))
     return xp.where(s, seen_term, silent_term)

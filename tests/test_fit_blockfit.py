@@ -2,7 +2,8 @@
 
 Toys: B blocks of Poisson counts whose log expectation is linear in the shared parameters theta and in the block's
 own nuisances nu_b (a per-event track or a per-channel response), and a linear Gaussian model whose least-squares
-solution and covariance are known in closed form. Every test needs JAX and runs in float32 and float64.
+solution and covariance are known in closed form. Every test needs JAX; the Hessian and dtype tests run in float32
+and float64.
 """
 import numpy as np
 import pytest
@@ -157,22 +158,33 @@ def test_float32_fit_agrees_with_float64(x64):
 
 
 def test_a_non_finite_region_is_stepped_around(x64):
-    """The NLL is +inf beyond theta[0] = 0.25 (a physical edge) and the start is far on the other side: a step that
-    crosses the edge is rejected and the damping raised, and the fit converges to the same point as without the edge
-    (the optimum is inside)."""
+    """The NLL is +inf beyond an edge in theta[0] (a physical edge) placed between the optimum and where the first
+    undamped Newton step from the start lands: that trial is rejected and the damping raised, and the fit converges to
+    the same point as without the edge (the optimum is inside)."""
     import jax.numpy as jnp
     fn, theta, nu = poisson_toy(seed=7)
-
-    def edged(th, v):
-        return jnp.where(th[0] > 0.25, jnp.inf, jnp.sum(fn(th, v)))
-
     terms, value = BL.jax_objective(fn)
     ref = BL.fit_blocks(terms, value, np.zeros_like(theta), np.zeros_like(nu))
-    assert ref.theta[0] < 0.25
+    opt = ref.theta[0]
+    free, nfree = np.ones(theta.size, bool), np.ones(nu.shape, bool)
+    for s0 in (-1.5, -3.0, 1.5, 3.0, -0.75, 0.75):
+        start = np.array([s0, 0.0, 0.0])
+        dt, _, _ = BL._schur_step(terms(start, np.zeros_like(nu)), free, nfree, 0.0)
+        land = s0 + dt[0]
+        if (land - opt) * (s0 - opt) < 0 and abs(land - opt) > 0.02:
+            break
+    else:
+        pytest.skip("no start whose first Newton step overshoots the optimum")
+    edge = 0.5 * (opt + land)
+    side = np.sign(land - opt)                      # +1: infinite above the edge, -1: below
+
+    def edged(th, v):
+        return jnp.where(side * (th[0] - edge) > 0, jnp.inf, jnp.sum(fn(th, v)))
+
     terms_e, value_e = BL.jax_objective(edged)
-    start = np.array([-1.5, 0.0, 0.0])
-    res = BL.fit_blocks(terms_e, value_e, start, np.zeros_like(nu), damping=1e-8)
+    res = BL.fit_blocks(terms_e, value_e, start, np.zeros_like(nu), damping=0.0)
     assert res.converged, res.message
+    assert res.rejected_steps > 0
     np.testing.assert_allclose(res.theta, ref.theta, atol=1e-8)
 
 
