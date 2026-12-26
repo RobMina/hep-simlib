@@ -1,4 +1,4 @@
-"""hepsimlib.fit.blocks: block-arrow Hessians from Hessian-vector products and the Schur-eliminated Newton fit.
+"""hepsimlib.fit.blockfit: block-arrow Hessians from Hessian-vector products and the Schur-eliminated Newton fit.
 
 Toys: B blocks of Poisson counts whose log expectation is linear in the shared parameters theta and in the block's
 own nuisances nu_b (a per-event track or a per-channel response), and a linear Gaussian model whose least-squares
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from hepsimlib import fit
-from hepsimlib.fit import blocks as BL
+from hepsimlib.fit import blockfit as BL
 
 pytest.importorskip("jax")
 
