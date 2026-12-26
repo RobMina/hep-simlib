@@ -311,3 +311,42 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     if return_p_seen:
         return info, (1.0 - p_miss).reshape(shape)
     return info
+
+
+def censored_charge_nll(mu_logq, log_sigma_q, log_threshold, seen, logq=None, *, p_bkg=0.0, bkg_mu_logq=0.0,
+                        bkg_log_sigma_q=0.0):
+    """Per-channel NLL of a charge-only seen/silent observation with an in-gate background admixture.
+
+    The charge part of :func:`censored_nll` without the time (a selection that gates the time but does not fit it):
+    the signal's log charge is ``Normal(mu_logq, sigma_q)`` and it is seen when ``log q >= log_threshold``. A
+    background pulse (noise, an accidental hit) falls into the gate with probability ``p_bkg`` and is seen in place of a
+    missed signal, its log charge ``Normal(bkg_mu_logq, bkg_sigma_q)`` restricted to the selection::
+
+        seen:   L = N(log q; mu, sigma_q) + Phi(a) p_bkg N(log q; mu_b, sigma_b) / Phi(-a_b)
+        silent: L = Phi(a) (1 - p_bkg)
+        a = (log_threshold - mu) / sigma_q,  a_b = (log_threshold - mu_b) / sigma_b
+
+    (a signal and a background pulse together count as the signal). With ``p_bkg = 0`` it is the censored log-normal
+    charge likelihood: a seen channel the signal cannot reach (``mu`` far below the threshold) then costs its whole
+    Gaussian tail, which is what the background term is for. NumPy or JAX (the input dtype, differentiable), every
+    argument broadcast; ``logq`` is read on seen channels only."""
+    logq = np.nan if logq is None else logq
+    b = backend(mu_logq, log_sigma_q, log_threshold, logq, p_bkg, bkg_mu_logq, bkg_log_sigma_q)
+    xp = b.xp
+    mq, lsq, lthr, lq, pb, mb, lsb = floating(b, mu_logq, log_sigma_q, log_threshold, logq, p_bkg, bkg_mu_logq,
+                                              bkg_log_sigma_q)
+    s = xp.asarray(seen, bool)
+    lq_s = xp.where(s, lq, mq)
+    z = (lq_s - mq) / xp.exp(lsq)
+    log_sig = -0.5 * z * z - lsq - LOG_SQRT_2PI
+    a = xp.clip((lthr - mq) / xp.exp(lsq), -CLIP, CLIP)
+    log_miss = b.log_ndtr(a)
+    has_b = pb > 0
+    pb_s = xp.where(has_b, pb, 1.0)
+    zb = (lq_s - mb) / xp.exp(lsb)
+    ab = xp.clip((lthr - mb) / xp.exp(lsb), -CLIP, CLIP)
+    log_bkg = log_miss + xp.log(pb_s) - 0.5 * zb * zb - lsb - LOG_SQRT_2PI - b.log_ndtr(-ab)
+    log_bkg = xp.where(has_b, log_bkg, -xp.inf)
+    seen_term = -xp.logaddexp(log_sig, log_bkg)
+    silent_term = -(log_miss + xp.where(has_b, xp.log1p(-xp.where(has_b, pb, 0.0)), 0.0))
+    return xp.where(s, seen_term, silent_term)
