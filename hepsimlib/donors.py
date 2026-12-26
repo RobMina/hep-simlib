@@ -8,8 +8,8 @@ simulation's calorimeter shower libraries (whole-shower binned draws and nearest
 Host side (NumPy): ``cell_index`` (closed upper edge), ``occupied_cells``, ``nearest_cell``, ``cell_draw``,
 ``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``nearest_centered``, ``gather_rows``,
 ``frame``, ``rotate_z`` and ``symmetric_transfer``. Device side (JAX, imported inside each function):
-``cell_index_jax``, ``cell_draw_jax``, ``segment_searchsorted_jax``, ``key_pool_jax``, ``nearest_in_window_jax``,
-``nearest_centered_jax`` and ``gather_rows_jax`` (with the same float64
+``cell_index_jax``, ``cell_draw_jax``, ``segment_searchsorted_jax``, ``key_pool_jax``, ``ranked_pick_jax``,
+``nearest_in_window_jax``, ``nearest_centered_jax`` and ``gather_rows_jax`` (with the same float64
 uniforms they draw the same donors as the host), ``rotate_z_jax`` and ``symmetric_transfer_jax`` (in the vectors'
 floating dtype). Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What the
 groups, cells, keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller
@@ -334,6 +334,37 @@ def key_pool_jax(sorted_key, key_order, key, start, count, query, k, iters, *, u
     return jnp.sort(jnp.take_along_axis(cand, rank, axis=1), axis=1)
 
 
+SELECT_MAX_K = 32   # ranked picks with k up to this select the k nearest pass by pass; larger k sort the window
+
+
+def ranked_pick_jax(d2, rows, pick, k):
+    """Window position (M,) of each query's ``pick``-th entry (0-based, ``pick < min(k, window)``) in the order of
+    (distance, row, position): the position ``jnp.lexsort((rows, d2), axis=1)[:, pick]`` gives, with JAX's float
+    order (-0.0 equal to 0.0, every NaN after inf), for any d2 (M, window) and rows (M, window). For ``k`` up to
+    :data:`SELECT_MAX_K` it takes ``min(k, window)`` passes, each removing the first entry of the smallest (distance,
+    row), instead of sorting the window: the same position, at a cost linear in the window. ``k`` is static."""
+    import jax
+    import jax.numpy as jnp
+    w = d2.shape[1]
+    if k > SELECT_MAX_K:
+        rank = jnp.lexsort((rows, d2), axis=1)
+        return jnp.take_along_axis(rank, pick[:, None], axis=1)[:, 0]
+    nan = jnp.isnan(d2)
+    big = jnp.iinfo(rows.dtype).max
+    pos = jnp.arange(w)
+
+    def step(i, c):
+        alive, chosen = c
+        num = alive & ~nan
+        m = jnp.min(jnp.where(num, d2, jnp.inf), axis=1)
+        cand = jnp.where(jnp.any(num, axis=1)[:, None], num & (d2 == m[:, None]), alive & nan)
+        r = jnp.min(jnp.where(cand, rows, big), axis=1)
+        first = jnp.argmax(cand & (rows == r[:, None]), axis=1)
+        return alive & (pos[None, :] != first[:, None]), jnp.where(pick == i, first, chosen)
+    init = (jnp.ones(d2.shape, bool), jnp.zeros(d2.shape[:1], pos.dtype))
+    return jax.lax.fori_loop(0, min(int(k), w), step, init)[1]
+
+
 def nearest_in_window_jax(sorted_key, sorted_rows, start, count, query, max_distance, window, iters, metric,
                           uniform, *, k=1, argmin=True):
     """Device nearest donor: (row, far) per query among the rows of its group within ``max_distance`` in key.
@@ -363,10 +394,9 @@ def nearest_in_window_jax(sorted_key, sorted_rows, start, count, query, max_dist
         nearest = jnp.min(jnp.where(tie, rows, jnp.iinfo(rows.dtype).max), axis=1)
         pick = jnp.zeros_like(count)
     else:
-        rank = jnp.lexsort((rows, d2), axis=1)
         m = jnp.minimum(k, count)
         pick = jnp.minimum((uniform * m).astype(jnp.int64), jnp.maximum(m - 1, 0))
-        chosen = jnp.take_along_axis(rank, jnp.minimum(pick, window - 1)[:, None], axis=1)[:, 0]
+        chosen = ranked_pick_jax(d2, rows, jnp.minimum(pick, window - 1), k)
         d2c = jnp.take_along_axis(d2, chosen[:, None], axis=1)[:, 0]
         nearest = jnp.take_along_axis(rows, chosen[:, None], axis=1)[:, 0]
     nearest = jnp.clip(nearest, 0, sorted_rows.shape[0] - 1)
@@ -396,10 +426,9 @@ def nearest_centered_jax(sorted_key, sorted_rows, start, count, query, max_dista
     ci = jnp.clip(lo[:, None] + j, 0, sorted_key.shape[0] - 1)
     d2 = jnp.where(valid, jnp.maximum(metric(ci), 0.0), jnp.inf)
     rows = sorted_rows[ci]
-    rank = jnp.lexsort((rows, d2), axis=1)
     m = jnp.minimum(k, n)
     pick = jnp.minimum((uniform * m).astype(jnp.int64), jnp.maximum(m - 1, 0))
-    chosen = jnp.take_along_axis(rank, pick[:, None], axis=1)[:, 0]
+    chosen = ranked_pick_jax(d2, rows, pick, k)
     d2c = jnp.take_along_axis(d2, chosen[:, None], axis=1)[:, 0]
     row = jnp.clip(jnp.take_along_axis(rows, chosen[:, None], axis=1)[:, 0], 0, sorted_rows.shape[0] - 1)
     return row, jnp.where(count > 0, d2c, jnp.inf)

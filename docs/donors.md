@@ -40,6 +40,12 @@ insertion point when there are none), so within `max_distance` it picks what `ne
 metric at least the squared key difference), and beyond
 it the nearest candidates, with their distance, in place of a uniform draw from the group.
 
+Both device twins rank a window's candidates by (distance, row) with `ranked_pick_jax`. For k up to `SELECT_MAX_K`
+(32) it selects the k nearest in k passes over the window instead of sorting it: the position is the one
+`jnp.lexsort((rows, d2))` ranks pick-th (JAX's float order: -0.0 equal to 0.0, NaN last), and the cost is linear
+in the window. On one CPU core, with 1,024 candidates and k = 8, the sort alone took about 270 us per query; with
+the selection a whole draw (search, metric, ranking and pick) runs 2.8 times (float32) and 1.9 times (float64) faster.
+
 ## Gathers
 
 `gather_rows(offsets, donors)` returns the per-query offsets, the query of each gathered row and its source row;

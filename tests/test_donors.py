@@ -251,6 +251,35 @@ def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("k,w", ((1, 16), (3, 16), (8, 64), (8, 5), (40, 64)))
+def test_ranked_pick_is_the_lexsort_rank(x64, dtype, k, w):
+    """ranked_pick_jax: the window position jnp.lexsort((rows, d2)) ranks pick-th (also under jit), with ties in
+    distance and in (distance, row) (repeated rows), -0.0 next to 0.0, inf and NaN; fewer entries than k (w 5); k
+    above SELECT_MAX_K sorts. A plain sort by (NaN last, distance with -0.0 as 0.0, row, position) agrees."""
+    import jax
+    import jax.numpy as jnp
+    rng = np.random.default_rng(12)
+    m = 400
+    d2 = (rng.integers(0, 6, (m, w)) * 0.25).astype(dtype)                 # exact ties in distance
+    special = rng.random((m, w))
+    d2[special < 0.05] = -0.0
+    d2[(special >= 0.05) & (special < 0.10)] = np.inf
+    d2[(special >= 0.10) & (special < 0.15)] = np.nan
+    rows = rng.integers(0, 8, (m, w)).astype(np.int64)                     # ties in (distance, row)
+    pick = rng.integers(0, min(k, w), m)
+    rank = np.asarray(jnp.lexsort((jnp.asarray(rows), jnp.asarray(d2)), axis=1))
+    expect = rank[np.arange(m), pick]
+    for i in range(m):
+        order = sorted(range(w), key=lambda j: (bool(np.isnan(d2[i, j])), 0.0 if np.isnan(d2[i, j]) else
+                                                float(d2[i, j]) + 0.0, int(rows[i, j]), j))
+        assert order[pick[i]] == expect[i]
+    args = (jnp.asarray(d2), jnp.asarray(rows), jnp.asarray(pick))
+    np.testing.assert_array_equal(np.asarray(D.ranked_pick_jax(*args, k)), expect)
+    np.testing.assert_array_equal(np.asarray(jax.jit(D.ranked_pick_jax, static_argnums=3)(*args, k)), expect)
+    assert (k > D.SELECT_MAX_K) == (k == 40)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("k", (1, 3))
 def test_nearest_centered_device_matches_host_and_window(x64, k, dtype):
     """nearest_centered_jax: same donors as the host rule (also under jit); exact k nearest when the group fits in
