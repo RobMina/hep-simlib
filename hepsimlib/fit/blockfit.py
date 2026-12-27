@@ -267,13 +267,31 @@ def _held(fixed_blocks, shape):
     return f.copy()
 
 
-def _damped(bt, free, nfree, lam):
-    """Free, damped pieces: H_tt [pf, pf], H_tn [B, pf, m], H_nn [B, m, m] with held nuisances as identity rows."""
+_ABS_FLOOR = 1e-10                     # curvature="abs": eigenvalues at least this times the largest |eigenvalue|
+
+
+def _abs_eig(H):
+    """Symmetric ``H`` [..., n, n] with its eigenvalues replaced by their absolute values (at least ``_ABS_FLOOR``
+    times the largest of each matrix): positive definite; a matrix that already is stays as it was, bit for bit."""
+    w, V = np.linalg.eigh(0.5 * (H + np.swapaxes(H, -1, -2)))
+    bad = ~np.all(w > 0, axis=-1)
+    if not np.any(bad):
+        return H
+    a = np.abs(w)
+    a = np.maximum(a, _ABS_FLOOR * np.maximum(a.max(axis=-1, keepdims=True), np.finfo(np.float64).tiny))
+    return np.where(bad[..., None, None], np.einsum("...ij,...j,...kj->...ik", V, a, V), H)
+
+
+def _damped(bt, free, nfree, lam, curvature="as-is"):
+    """Free, damped pieces: H_tt [pf, pf], H_tn [B, pf, m], H_nn [B, m, m] with held nuisances as identity rows
+    (``curvature="abs"``: each H_nn block with the absolute values of its eigenvalues, before the damping)."""
     Htt = bt.H_tt[np.ix_(free, free)]
     Htn = np.where(nfree[:, None, :], bt.H_tn[:, free, :], 0.0)
     m = bt.H_nn.shape[1]
     eye = np.eye(m)
     Hnn = np.where(nfree[:, :, None] & nfree[:, None, :], bt.H_nn, 0.0) + np.where(~nfree, 1.0, 0.0)[:, :, None] * eye
+    if curvature == "abs":
+        Hnn = _abs_eig(Hnn)
     if lam:
         dt = np.diag(Htt).copy()
         dt[~(dt > 0)] = 1.0
@@ -284,10 +302,10 @@ def _damped(bt, free, nfree, lam):
     return Htt, Htn, Hnn
 
 
-def _schur_step(bt, free, nfree, lam):
+def _schur_step(bt, free, nfree, lam, curvature="as-is"):
     """Newton step (dt [pf], dn [B, m]) and the decrement 0.5 g^T H^-1 g; raises LinAlgError when not positive
-    definite."""
-    Htt, Htn, Hnn = _damped(bt, free, nfree, lam)
+    definite (``curvature="abs"``: the blocks and the Schur complement with absolute eigenvalues, never)."""
+    Htt, Htn, Hnn = _damped(bt, free, nfree, lam, curvature)
     L = np.linalg.cholesky(Hnn)
     gn = np.where(nfree, bt.g_n, 0.0)
     Linv = np.linalg.inv(L)
@@ -296,7 +314,10 @@ def _schur_step(bt, free, nfree, lam):
     S = Htt - np.einsum("bpk,bqk->pq", K, Htn)
     gt = bt.g_t[free] - np.einsum("bpk,bk->p", K, gn)
     if gt.size:
-        Ls = np.linalg.cholesky(0.5 * (S + S.T))
+        S = 0.5 * (S + S.T)
+        if curvature == "abs":
+            S = _abs_eig(S)
+        Ls = np.linalg.cholesky(S)
         dt = -np.linalg.solve(Ls.T, np.linalg.solve(Ls, gt))
     else:
         dt = gt
@@ -308,7 +329,7 @@ def _schur_step(bt, free, nfree, lam):
 
 def fit_blocks(terms, value, theta0, nu0, *, fixed=None, fixed_blocks=None, max_iter=100, tol=1e-10,
                damping=1e-3, damping_up=10.0, damping_down=0.3, max_reject=40, value_noise=0.0, covariance=True,
-               callback=None):
+               callback=None, curvature="as-is"):
     """Minimise ``value(theta, nu)`` over the free ``theta`` and ``nu`` (module docstring).
 
     ``terms(theta, nu) -> BlockTerms`` (exact Hessian from :func:`block_terms`, or a Gauss-Newton matrix);
@@ -321,13 +342,20 @@ def fit_blocks(terms, value, theta0, nu0, *, fixed=None, fixed_blocks=None, max_
     about ``eps(dtype) * sum |per-block NLL|``). A fit whose trials are all rejected while the decrement is within
     ``10 * value_noise`` also counts as converged (at the noise). ``decrement`` and each ``history`` entry's
     ``decrement`` are the Newton decrement at the point before that step; ``res.decrement`` on convergence is the
-    one at the returned point. With ``covariance``, ``cov`` is the
+    one at the returned point. ``curvature="abs"``: every step (and the decrement) uses the matrix whose ``H_nn``
+    blocks and whose Schur complement have the absolute values of their eigenvalues (a positive definite matrix equal
+    to ``H`` where ``H`` is positive definite; Nocedal and Wright's eigenvalue modification): a step that a direction of
+    negative curvature would make indefinite still descends at small damping, where ``"as-is"`` (default) rejects it
+    and raises the damping (``D`` the diagonal of an indefinite matrix can then hold the step to the cheapest
+    directions for many iterations). With ``covariance``, ``cov`` is the
     inverse of the Schur complement at the optimum (``theta`` covariance with the nuisances marginalised) and
     ``cov_blocks`` the blocks' marginal covariances (None where the matrix is not positive definite)."""
     theta = np.array(theta0, np.float64, copy=True).reshape(-1)
     nu = np.array(nu0, np.float64, copy=True)
     if nu.ndim != 2:
         raise ValueError("nu0 must be [B, m]")
+    if curvature not in ("as-is", "abs"):
+        raise ValueError("curvature must be 'as-is' or 'abs'")
     p = theta.size
     held = _fixed_mask(fixed, p)
     free = ~held
@@ -341,7 +369,7 @@ def fit_blocks(terms, value, theta0, nu0, *, fixed=None, fixed_blocks=None, max_
     converged, message, dec, it = False, "maximum iterations reached", np.inf, 0
     for it in range(1, max_iter + 1):
         try:
-            _, _, dec = _schur_step(bt, free, nfree, 0.0)
+            _, _, dec = _schur_step(bt, free, nfree, 0.0, curvature)
         except np.linalg.LinAlgError:
             dec = np.inf
         if dec <= max(tol, value_noise):
@@ -351,7 +379,7 @@ def fit_blocks(terms, value, theta0, nu0, *, fixed=None, fixed_blocks=None, max_
         accepted = False
         while consecutive < max_reject:
             try:
-                dt, dn, _ = _schur_step(bt, free, nfree, lam)
+                dt, dn, _ = _schur_step(bt, free, nfree, lam, curvature)
                 ok = np.all(np.isfinite(dt)) and np.all(np.isfinite(dn))
             except np.linalg.LinAlgError:
                 ok = False

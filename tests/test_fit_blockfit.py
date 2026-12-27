@@ -293,6 +293,67 @@ def test_gauss_newton_fit_reaches_the_newton_optimum(x64):
     assert np.all(np.abs(r32.theta - res.theta) < 0.05 * sig)
 
 
+def test_abs_curvature_takes_absolute_eigenvalues():
+    """Indefinite blocks get |eigenvalues| on the same eigenvectors; positive definite ones stay bit for bit."""
+    rng = np.random.default_rng(9)
+    Q = np.linalg.qr(rng.normal(size=(5, 4, 4)))[0]
+    w = np.array([[1.0, 2.0, 3.0, 4.0], [-1.0, 2.0, 3.0, 4.0], [-5.0, -0.5, 0.0, 2.0], [0.5, 1, 1, 1],
+                  [-1e-3, 1, 1, 1]])
+    H = np.einsum("bij,bj,bkj->bik", Q, w, Q)
+    M = BL._abs_eig(H)
+    pd = np.all(w > 0, axis=1)
+    assert np.array_equal(M[pd], H[pd])
+    for b in np.flatnonzero(~pd):
+        a = np.maximum(np.abs(w[b]), BL._ABS_FLOOR * np.abs(w[b]).max())
+        np.testing.assert_allclose(M[b] @ Q[b], Q[b] * a, atol=1e-12)
+    assert np.all(np.linalg.eigvalsh(M) > 0)
+
+
+def wave_toy(seed=5, n_blocks=25):
+    """Per block 2 (1 - cos(nu_b - theta)) + (nu_b - y_b)^2 / 2: one minimum, and negative curvature in nu_b where
+    cos(nu_b - theta) < -1/2."""
+    y = 0.4 + np.random.default_rng(seed).normal(0, 0.3, n_blocks)
+
+    def fn(th, v):
+        import jax.numpy as jnp
+        return 2.0 * (1.0 - jnp.cos(v[:, 0] - th[0])) + 0.5 * (v[:, 0] - jnp.asarray(y, v.dtype)) ** 2
+
+    return fn, n_blocks
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["float64", "float32"])
+def test_abs_curvature_steps_through_negative_curvature(x64, dtype):
+    """From a start where every block's curvature is negative, curvature="abs" takes Newton steps at once (a finite
+    decrement; "as-is" has none there) and reaches the optimum of a fit from a convex start."""
+    fn, n = wave_toy()
+    ref = BL.fit_blocks(*BL.jax_objective(fn), np.zeros(1), np.full((n, 1), 0.4), tol=1e-14)
+    assert ref.converged, ref.message
+    terms, value = BL.jax_objective(fn, dtype=dtype)
+    th0, nu0 = np.zeros(1), np.full((n, 1), 3.0)
+    assert np.all(np.einsum("bii->bi", terms(th0, nu0).H_nn) < 0)
+    noise = 1e-4 if dtype == np.float32 else 0.0
+    res = BL.fit_blocks(terms, value, th0, nu0, curvature="abs", value_noise=noise)
+    assert res.converged, res.message
+    assert np.isfinite(res.history[0]["decrement"])
+    atol = 2e-2 if dtype == np.float32 else 1e-6
+    np.testing.assert_allclose(res.theta, ref.theta, atol=atol)
+    np.testing.assert_allclose(res.nu, ref.nu, atol=atol)
+    first = BL.fit_blocks(terms, value, th0, nu0, max_iter=1, covariance=False)
+    assert first.history[0]["decrement"] == np.inf
+    with pytest.raises(ValueError):
+        BL.fit_blocks(terms, value, th0, nu0, curvature="clip")
+
+
+def test_abs_curvature_changes_nothing_on_a_convex_fit(x64):
+    """Positive definite matrices all the way: every step, and so the result, bit for bit."""
+    fn, theta, nu = poisson_toy(seed=3)
+    terms, value = BL.jax_objective(fn)
+    a = BL.fit_blocks(terms, value, np.zeros_like(theta), np.zeros_like(nu))
+    b = BL.fit_blocks(terms, value, np.zeros_like(theta), np.zeros_like(nu), curvature="abs")
+    assert a.converged and b.converged
+    assert np.array_equal(a.theta, b.theta) and np.array_equal(a.nu, b.nu) and a.history == b.history
+
+
 def test_exports():
     assert fit.fit_blocks is BL.fit_blocks and fit.block_terms is BL.block_terms
     assert fit.gauss_newton_terms is BL.gauss_newton_terms
