@@ -73,6 +73,11 @@ res = fit.fit_channels(problem, theta0, *, method="gn" | "lbfgs", profile="close
 # model(theta, aux) -> dict(charge=M [n], time=T [n]); coupled=True: model(theta, aux, log_gain_rows, offset_rows)
 # res: theta, log_gain [C], offset [C], their errors, cov_theta, gauge_shift, gauge_nll_change
 
+terms, value = fit.jax_objective(fn, dtype=np.float64)               # fn(theta [p], nu [B, m]) -> NLL or terms [B]
+res = fit.fit_blocks(terms, value, theta0, nu0, fixed=None, fixed_blocks=None, value_noise=0.0)
+# res: theta, nu [B, m], nll, converged, cov (theta, blocks marginalised), cov_blocks [B, m, m], terms
+bt = fit.block_terms(fn, theta, nu)                                    # NLL, g_t, g_n, H_tt, H_tn, H_nn (exact)
+
 cov = fit.covariance(info, fixed=None)                                 # inverse of the free block, NaN if singular
 T = fit.mean_gauge_matrix(n_global, n_channels, n_kinds=2)            # report channel terms as mean + centred
 cov_reported = fit.transform(cov, T)
@@ -104,6 +109,12 @@ cov, nu_err = fit.channel_crb(problem, theta, nu, gauge=...)          # theta co
   - **Coupled case.** When a term couples them (time walk on the charge), each channel has a 2 × 2 block. The
     step is the full Gauss-Newton step on `(theta, g, o)`, with the per-channel blocks eliminated by the Schur
     complement: `S = H_tt - sum_c H_tc H_cc^-1 H_ct`.
+- **Nuisance blocks of any size.** `fit_blocks` takes an objective that is a sum over blocks sharing `theta`, each
+  with its own `m` nuisances (a per-event track, a per-channel response with more than two terms). `block_terms` gets
+  the exact Hessian blocks of a JAX objective from `p + m` Hessian-vector products (all blocks at once, since they do
+  not couple). The damped Newton step and the covariance eliminate the blocks by the Schur complement, as for the
+  coupled channel model. Per-block terms are summed in float64 on the host; with a float32 forward, `value_noise`
+  stops the fit when the predicted decrease is below the NLL's rounding noise.
 - **Gauge.** If `theta` holds a global scale (or a global time) that is degenerate with the gains (offsets), it is
   frozen during the fit. At the end, `mean(g)` (`mean(o)`) is moved into it, so that the reported channel terms sum
   to zero. Weighted gauges (`gauge(..., weights=...)`) avoid the Jensen bias of an equal-weight mean log gain on
@@ -152,6 +163,8 @@ likelihood.fit_remainder(n, exposure, known_rate, template_rate)   # shared scal
 pred = likelihood.CrossingPrediction(mu_logq, mu_t, log_sigma_q, log_sigma_t, walk, logq_ref)
 sel  = likelihood.Selection(log_threshold, t_lo, t_hi)
 nll, dpred = likelihood.censored_nll(pred, sel, seen, logq, t, grad=True)   # per-row terms and d/d(pred) [n, 5]
+nll = likelihood.censored_charge_nll(mu_logq, log_sigma_q, log_thr, seen, logq, p_bkg=..., threshold_width=w)
+# charge-only seen/silent rows: log-normal charge, soft threshold turn-on Phi((log q - log_thr)/w), in-gate background
 
 likelihood.first_arrival_logpdf(t, t0, mu, delay, k=1)     # k-th of a Poisson(mu) number of arrivals at t0 + delay
 likelihood.first_arrival_nll(t, t0, mu, delay, k=1, window=None, seen=None)   # with censoring outside the window
@@ -244,8 +257,9 @@ All synthetic, offline, in float32 and float64 where a dtype enters, NumPy-only 
 | fit | closed-form profiled gains/offsets equal the joint optimum; Schur steps equal the dense GN step; the gauge moves `mean(g)` into the global term without changing the NLL |
 | fit | the block covariance and the nuisance errors equal the dense inverse (rtol 1e-8, f64); CRB errors agree with the spread over 200 seeds (pull std within 1 ± 0.15) |
 | fit | `jacfwd` at float32 with highest precision agrees with float64 to 1e-5 relative; FD Jacobian without JAX agrees with `jacfwd` |
+| fit | `blockfit`: HVP block-arrow terms equal the dense Hessian (f64, f32); the Schur Newton fit equals a dense Newton fit (in units of each error) with its covariance and block covariances; a linear Gaussian model is solved in one step; held parameters and nuisances stay bit for bit; float32 agrees with float64 within 0.02 sigma; a step into a non-finite region is rejected and stepped around |
 | testing | the harness passes on correct gradients and fails on a gradient off by 1e-3 relative (f64), in both dtypes; closure pulls are N(0, 1) on a toy; a mismatch closure reports a bias it does not assert |
-| likelihood | detection probability equals the direct Poisson sum and is stable at `mu` from 1e-6 to 1e4; the continuous threshold equals SciPy's incomplete gamma (1e-9), the integer form at integers, and its analytic derivatives FD; the turn-on equals quadrature over the jitter and closes on sampled rows; the remainder interval has its nominal coverage; censored probabilities integrate to 1 (seen density + miss); analytic gradients match FD to 1e-7 (f64); the order-statistic CDF matches a Monte Carlo of sampled arrivals; the expected gradient is zero at truth |
+| likelihood | detection probability equals the direct Poisson sum and is stable at `mu` from 1e-6 to 1e4; the continuous threshold equals SciPy's incomplete gamma (1e-9), the integer form at integers, and its analytic derivatives FD; the turn-on equals quadrature over the jitter and closes on sampled rows; the remainder interval has its nominal coverage; censored probabilities integrate to 1 (seen density + miss); `censored_charge_nll` integrates to 1 with and without background and soft threshold, equals the hard cut as the width vanishes, has an interior optimum in a floated threshold with a soft turn-on, and its JAX gradients (also in `p_bkg` at 0) match FD; analytic gradients match FD to 1e-7 (f64); the order-statistic CDF matches a Monte Carlo of sampled arrivals; the expected gradient is zero at truth |
 | forecast | `censored_information` equals a direct 2D quadrature of the score outer product (seen region + miss term) to 2e-7, the closed form without censoring, and a Monte Carlo of sampled outcomes; spectra are normalised (Borel mass, first-arrival law), NumPy = JAX in both dtypes, gradients = FD; `profile_blocks` equals the dense inverse (fixed nuisances = deleted rows); the joint-versus-sequential rule on toys with weak and strong coupling |
 | expected | interpolation reproduces the nodes and is linear between them; the policy at the edges; counts and binned times equal the mean of sampled photons in a toy detector (closure); float32 and float64 agree; FD of position, yield and channel-scale gradients |
 
