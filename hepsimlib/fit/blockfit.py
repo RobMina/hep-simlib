@@ -17,6 +17,12 @@ module takes any block structure and any per-block dimension ``m``.
   ``H_nn[b]``, because the blocks do not couple. The ``theta`` columns give ``H_tt`` and ``H_tn``.
 - :func:`jax_objective`: ``terms`` and ``value`` callables of a JAX function for :func:`fit_blocks` (jitted once,
   evaluated in float32 or float64, accumulated in float64 on the host).
+- :func:`gauss_newton_terms`, :func:`gauss_newton_objective`: the generalized Gauss-Newton matrix of an objective
+  ``outer(inner(theta, nu), theta, nu)`` whose expensive map ``inner`` is differentiated only once (forward
+  Jacobian-vector products) and whose cheap ``outer`` exactly twice. Use it when the second derivatives of ``inner``
+  are not to be trusted: piecewise-linear tables (no curvature between their knots, none of the kinks'), boundary
+  terms built with ``stop_gradient`` (exact first derivatives whose own derivative is not the function's), or a
+  model whose residual-weighted curvature makes the exact Hessian indefinite far from the optimum.
 - :func:`fit_blocks`: Levenberg-Marquardt-damped Newton (or Gauss-Newton, with a ``terms`` that returns the Fisher
   information) on ``(theta, nu)`` jointly, with Schur elimination of the blocks, held parameters (``fixed``) and held
   nuisances (``fixed_blocks``) kept bit for bit, non-finite rollback, and the covariance of ``theta`` with the
@@ -107,6 +113,103 @@ def jax_objective(fn, *, dtype=np.float64):
 
     def terms(theta, nu):
         return block_terms(fn, theta, nu, dtype=d, _compiled=compiled)
+
+    def value(theta, nu):
+        with B.highest_precision():
+            return float(np.sum(B.host64(compiled[1](jnp.asarray(np.asarray(theta, np.float64).astype(d)),
+                                                     jnp.asarray(np.asarray(nu, np.float64).astype(d))))))
+
+    return terms, value
+
+
+def _bdot(a, b):
+    """Per-block dot products [B] of two [B, ...] arrays (float64 NumPy)."""
+    a, b = B.host64(a), B.host64(b)
+    return np.sum((a * b).reshape(a.shape[0], -1), axis=1)
+
+
+def _gn_compiled(inner, outer):
+    import jax
+    import jax.numpy as jnp
+
+    grad_outer = jax.grad(lambda z, theta, nu: jnp.sum(outer(z, theta, nu)), argnums=(0, 1, 2))
+
+    @jax.jit
+    def column(theta, nu, vt, vn):
+        z, zdot = jax.jvp(inner, (theta, nu), (vt, vn))
+        g, w = jax.jvp(grad_outer, (z, theta, nu), (zdot, vt, vn))
+        return zdot, g, w
+
+    @jax.jit
+    def value(theta, nu):
+        return outer(inner(theta, nu), theta, nu)
+
+    return column, value
+
+
+def gauss_newton_terms(inner, outer, theta, nu, *, dtype=np.float64, _compiled=None):
+    """NLL, exact gradient and the generalized Gauss-Newton block-arrow matrix of
+    ``f(theta, nu) = sum_b outer(z, theta, nu)_b`` with ``z = inner(theta, nu)``.
+
+    ``inner(theta [p], nu [B, m]) -> z`` [B, ...]: block ``b`` of ``z`` depends on ``theta`` and ``nu[b]`` only.
+    ``outer(z, theta, nu) -> [B]``: the per-block NLL, block ``b`` a function of ``z[b]``, ``theta`` and ``nu[b]``.
+    The matrix is ``A^T H_o A`` with ``A`` the Jacobian of ``(z, theta, nu)`` in ``(theta, nu)`` and ``H_o`` the
+    exact Hessian of ``outer`` in ``(z, theta, nu)``: the Hessian without the term ``sum_i dOuter/dz_i d2z_i``, the
+    curvature of ``inner`` itself. It equals the Hessian where ``inner`` is linear, and is positive semi-definite where
+    ``outer`` is convex. Cost: one value and ``p + m`` forward passes of ``inner`` (Jacobian-vector products, no
+    reverse mode through it), each followed by a Hessian-vector product of ``outer``. Float32 or float64 as
+    :func:`block_terms`."""
+    import jax.numpy as jnp
+
+    d = B.check_dtype(dtype, "fwd")
+    column, value = _compiled if _compiled is not None else _gn_compiled(inner, outer)
+    th = jnp.asarray(np.asarray(theta, np.float64).astype(d))
+    nu = np.asarray(nu, np.float64)
+    if nu.ndim != 2:
+        raise ValueError("nu must be [B, m]")
+    n = jnp.asarray(nu.astype(d))
+    p, (Bn, m) = th.shape[0], nu.shape
+    zt, zn = jnp.zeros_like(th), jnp.zeros_like(n)
+    with B.highest_precision():
+        f = float(np.sum(B.host64(value(th, n))))
+        cols = [column(th, n, zt.at[j].set(1), zn) for j in range(p)] + \
+               [column(th, n, zt, zn.at[:, a].set(1)) for a in range(m)]
+    zd = [c[0] for c in cols]
+    gz, gt, gn = cols[0][1]
+    g_t = np.array([np.sum(_bdot(gz, zd[k])) for k in range(p)]) + B.host64(gt)
+    g_n = np.stack([_bdot(gz, zd[p + a]) for a in range(m)], axis=1) + B.host64(gn)
+    H_tt = np.zeros((p, p))
+    H_tn = np.zeros((Bn, p, m))
+    H_nn = np.zeros((Bn, m, m))
+    for j in range(p):
+        wz, wt, wn = cols[j][2]
+        wt, wn = B.host64(wt), B.host64(wn)
+        for k in range(p):
+            H_tt[k, j] = np.sum(_bdot(zd[k], wz)) + wt[k]
+        for a in range(m):
+            H_tn[:, j, a] = _bdot(zd[p + a], wz) + wn[:, a]
+    for a in range(m):
+        wz, _, wn = cols[p + a][2]
+        wn = B.host64(wn)
+        for c in range(m):
+            H_nn[:, c, a] = _bdot(zd[p + c], wz) + wn[:, c]
+    H_tt = 0.5 * (H_tt + H_tt.T)
+    H_nn = 0.5 * (H_nn + H_nn.transpose(0, 2, 1))
+    return BlockTerms(f, g_t, g_n, H_tt, H_tn, H_nn)
+
+
+def gauss_newton_objective(inner, outer, *, dtype=np.float64):
+    """``(terms, value)`` for :func:`fit_blocks` with :func:`gauss_newton_terms` (compiled once for the shapes of
+    the first call): Gauss-Newton steps on ``outer(inner(theta, nu), theta, nu)``. ``value`` as
+    :func:`jax_objective`'s; the covariance at the end is the inverse Gauss-Newton matrix (the Fisher information of
+    the fitted model at zero residuals)."""
+    import jax.numpy as jnp
+
+    d = B.check_dtype(dtype, "fwd")
+    compiled = _gn_compiled(inner, outer)
+
+    def terms(theta, nu):
+        return gauss_newton_terms(inner, outer, theta, nu, dtype=d, _compiled=compiled)
 
     def value(theta, nu):
         with B.highest_precision():

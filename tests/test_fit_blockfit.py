@@ -188,5 +188,111 @@ def test_a_non_finite_region_is_stepped_around(x64):
     np.testing.assert_allclose(res.theta, ref.theta, atol=1e-8)
 
 
+def split_toy(seed=4, n_blocks=30, m=2, p=3, n=10, curl=0.4):
+    """Poisson counts with log expectation ``z = inner(theta, nu)``: linear in (theta, nu) at ``curl=0``, curved
+    otherwise; ``outer`` adds a Gaussian prior on the nuisances and a direct theta term (a yield)."""
+    rng = np.random.default_rng(seed)
+    A = rng.normal(0, 0.3, (n_blocks, n, p))
+    C = rng.normal(0, 0.3, (n_blocks, n, m))
+    E = rng.normal(0, 0.8, (n_blocks, n, p))
+    F = rng.normal(0, 0.8, (n_blocks, n, m))
+    theta = np.array([0.2, -0.1, 0.3])[:p]
+    nu = rng.normal(0, 0.2, (n_blocks, m))
+
+    def inner(th, v):
+        import jax.numpy as jnp
+        dt = th.dtype
+        lin = jnp.einsum("bnp,p->bn", jnp.asarray(A, dt), th) + jnp.einsum("bnm,bm->bn", jnp.asarray(C, dt), v)
+        arg = jnp.einsum("bnp,p->bn", jnp.asarray(E, dt), th) + jnp.einsum("bnm,bm->bn", jnp.asarray(F, dt), v)
+        return lin + curl * jnp.sin(arg)
+
+    lin = np.einsum("bnp,p->bn", A, theta) + np.einsum("bnm,bm->bn", C, nu)
+    z = lin + curl * np.sin(np.einsum("bnp,p->bn", E, theta) + np.einsum("bnm,bm->bn", F, nu))
+    k = rng.poisson(20.0 * np.exp(z + theta[0])).astype(np.float64)
+
+    def outer(z, th, v):
+        import jax.numpy as jnp
+        dt = z.dtype
+        eta = z + th[0]
+        prior = 0.5 * jnp.sum(v * v, axis=1) / 0.3 ** 2
+        return jnp.sum(20.0 * jnp.exp(eta) - jnp.asarray(k, dt) * eta, axis=1) + prior
+
+    def fn(th, v):
+        return outer(inner(th, v), th, v)
+
+    return inner, outer, fn, theta, nu
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["float64", "float32"])
+def test_gauss_newton_equals_the_hessian_for_a_linear_inner(x64, dtype):
+    inner, outer, fn, theta, nu = split_toy(curl=0.0)
+    rng = np.random.default_rng(6)
+    th = theta + rng.normal(0, 0.05, theta.shape)
+    v = nu + rng.normal(0, 0.05, nu.shape)
+    gn = BL.gauss_newton_terms(inner, outer, th, v, dtype=dtype)
+    ex = BL.block_terms(fn, th, v, dtype=dtype)
+    tol = 1e-12 if dtype == np.float64 else 1e-4
+    (Hg, gg), (He, ge) = gn.dense(), ex.dense()
+    np.testing.assert_allclose(Hg, He, rtol=0, atol=tol * np.max(np.abs(He)))
+    np.testing.assert_allclose(gg, ge, rtol=0, atol=10 * tol * np.max(np.abs(ge)))
+    np.testing.assert_allclose(gn.nll, ex.nll, rtol=1e-12 if dtype == np.float64 else 1e-6)
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=["float64", "float32"])
+def test_gauss_newton_is_the_outer_hessian_through_the_inner_jacobian(x64, dtype):
+    """A^T H_o A against the dense jacfwd/hessian construction; the gradient is the exact one; the matrix differs
+    from the Hessian by the dropped curvature of the inner map."""
+    import jax
+    import jax.numpy as jnp
+    inner, outer, fn, theta, nu = split_toy()
+    p, (Bn, m) = theta.size, nu.shape
+    gn = BL.gauss_newton_terms(inner, outer, theta, nu, dtype=dtype)
+    Hg, gg = gn.dense()
+
+    x = jnp.asarray(np.r_[theta, nu.ravel()])
+    nz = Bn * np.asarray(inner(jnp.asarray(theta), jnp.asarray(nu))).shape[1]
+
+    def lift(x):                                  # (theta, nu) -> (z, theta, nu), flattened block-major
+        th, v = x[:p], x[p:].reshape(Bn, m)
+        return jnp.r_[inner(th, v).ravel(), x]
+
+    def flat_outer(y):
+        z, th, v = y[:nz].reshape(Bn, -1), y[nz:nz + p], y[nz + p:].reshape(Bn, m)
+        return jnp.sum(outer(z, th, v))
+
+    def flat(x):
+        return jnp.sum(fn(x[:p], x[p:].reshape(Bn, m)))
+
+    with BL.B.highest_precision():
+        A = np.asarray(jax.jacfwd(lift)(x))
+        Ho = np.asarray(jax.hessian(flat_outer)(lift(x)))
+        H_ref = A.T @ Ho @ A
+        g_ref = np.asarray(jax.grad(flat)(x))
+        H_ex = np.asarray(jax.hessian(flat)(x))
+    tol = 1e-12 if dtype == np.float64 else 1e-4
+    np.testing.assert_allclose(Hg, H_ref, rtol=0, atol=tol * np.max(np.abs(H_ref)))
+    np.testing.assert_allclose(gg, g_ref, rtol=0, atol=10 * tol * np.max(np.abs(g_ref)))
+    assert np.max(np.abs(H_ex - H_ref)) > 1e-3 * np.max(np.abs(H_ref))
+
+
+def test_gauss_newton_fit_reaches_the_newton_optimum(x64):
+    """The same stationary point as the exact-Hessian fit (the gradient is exact), float32 within its noise."""
+    inner, outer, fn, theta, nu = split_toy()
+    start, nu0 = np.zeros_like(theta), np.zeros_like(nu)
+    ref = BL.fit_blocks(*BL.jax_objective(fn), start, nu0)
+    assert ref.converged, ref.message
+    res = BL.fit_blocks(*BL.gauss_newton_objective(inner, outer), start, nu0)
+    assert res.converged, res.message
+    np.testing.assert_allclose(res.theta, ref.theta, atol=1e-6)
+    np.testing.assert_allclose(res.nu, ref.nu, atol=1e-6)
+    sig = np.sqrt(np.diag(res.cov))
+    np.testing.assert_allclose(sig, np.sqrt(np.diag(ref.cov)), rtol=0.1)
+    r32 = BL.fit_blocks(*BL.gauss_newton_objective(inner, outer, dtype=np.float32), start, nu0, value_noise=1e-3)
+    assert r32.converged, r32.message
+    assert np.all(np.abs(r32.theta - res.theta) < 0.05 * sig)
+
+
 def test_exports():
     assert fit.fit_blocks is BL.fit_blocks and fit.block_terms is BL.block_terms
+    assert fit.gauss_newton_terms is BL.gauss_newton_terms
+    assert fit.gauss_newton_objective is BL.gauss_newton_objective
