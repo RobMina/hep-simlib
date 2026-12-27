@@ -424,7 +424,7 @@ def window_tiers(window, tiers):
 
 
 def nearest_in_window_tiered_jax(sorted_key, sorted_rows, start, count, query, max_distance, window, iters, metric,
-                                 tiers):
+                                 tiers, *, diagnostics=False):
     """:func:`nearest_in_window_jax` with ``k=1, argmin=True`` (the nearest, ties to the lowest row), computed in
     tiers of shorter windows: the same (row, far) for every query.
 
@@ -434,7 +434,10 @@ def nearest_in_window_tiered_jax(sorted_key, sorted_rows, start, count, query, m
     full ``window``. If any query of a tier needs more than its width, the whole call takes the full window instead
     (``lax.cond``), so the result never depends on the plan; with need-sorted tiers the work is about
     sum(fraction x width) + rest x window instead of M x window. ``metric(ci, qi)`` returns the squared distances
-    (len(qi), width) of queries ``qi`` (indices into the M queries) to the rows at sorted positions ``ci``."""
+    (len(qi), width) of queries ``qi`` (indices into the M queries) to the rows at sorted positions ``ci``; the
+    tiers are exact only if it gives an element the same value whatever the block's shape (elementwise arithmetic does;
+    a backend that contracts multiply-adds differently per shape could break ties). ``diagnostics=True`` (static) also
+    returns ``fits``: True when the tiers were taken, False for the full-window fallback."""
     import jax
     import jax.numpy as jnp
     plan = window_tiers(window, tiers)
@@ -461,6 +464,10 @@ def nearest_in_window_tiered_jax(sorted_key, sorted_rows, start, count, query, m
         sizes.append((a, n, width))
         a += n
     sizes.append((a, M - a, int(window)))
+    if M == 0:   # no queries: nothing to tier (and no blocks to concatenate)
+        nearest, d2c = block(jnp.arange(0), int(window))
+        far = ~(d2c <= max_distance * max_distance) | (count == 0)
+        return (nearest, far, jnp.array(False)) if diagnostics else (nearest, far)
     order = jnp.argsort(need, stable=True)
     fits = jnp.array(True)
     for a, n, width in sizes[:-1]:
@@ -469,13 +476,13 @@ def nearest_in_window_tiered_jax(sorted_key, sorted_rows, start, count, query, m
 
     def tiered(_):
         parts = [block(order[a:a + n], width) for a, n, width in sizes if n]
-        inv = jnp.argsort(order)
-        return tuple(jnp.concatenate([p[i] for p in parts])[inv] for i in range(2))
+        return tuple(jnp.zeros(M, p0.dtype).at[order].set(jnp.concatenate([p[i] for p in parts]))
+                     for i, p0 in enumerate(parts[0]))
 
     nearest, d2c = jax.lax.cond(fits, tiered, lambda _: block(jnp.arange(M), int(window)), None)
     nearest = jnp.clip(nearest, 0, sorted_rows.shape[0] - 1)
     far = ~(d2c <= max_distance * max_distance) | (count == 0)
-    return nearest, far
+    return (nearest, far, fits) if diagnostics else (nearest, far)
 
 
 def nearest_centered_jax(sorted_key, sorted_rows, start, count, query, max_distance, window, iters, metric, uniform,

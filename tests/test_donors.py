@@ -254,7 +254,7 @@ def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
 def test_nearest_in_window_tiered_is_the_full_window(x64, dtype):
     """nearest_in_window_tiered_jax: the same (row, far) as nearest_in_window_jax (k=1, argmin) for every query,
     whether the plan fits (tiers taken) or not (a tier too narrow: the full window), also under jit; the plan is
-    validated."""
+    validated. diagnostics=True reports which path ran, and each plan is checked to take the path it was built for."""
     import jax
     import jax.numpy as jnp
     rng = np.random.default_rng(12)
@@ -282,26 +282,43 @@ def test_nearest_in_window_tiered_is_the_full_window(x64, dtype):
             def metric(ci, qi):
                 return (qx[qi][:, None] - ks_[ci]) ** 2 + (qy[qi][:, None] - other[ci]) ** 2
             return D.nearest_in_window_tiered_jax(ks_, order_, st_, ct_, qx, max_distance, window, iters, metric,
-                                                  tiers)
+                                                  tiers, diagnostics=True)
         return run
-    ref = [np.asarray(a) for a in full(*args)]
-    lo = np.asarray(D.segment_searchsorted_jax(args[0], args[2], args[2] + args[3], args[4] - max_distance, "left",
-                                               iters))
-    hi = np.asarray(D.segment_searchsorted_jax(args[0], args[2], args[2] + args[3], args[4] + max_distance, "right",
-                                               iters))
-    need = np.sort(np.minimum(hi - lo, window))
-    M = len(need)
-    q30, q60, q90 = (int(need[int(np.ceil(f * M)) - 1]) for f in (0.3, 0.6, 0.9))
-    w1, w2 = max(q30, 1), max(q60, q30 + 1, 2)
-    assert w2 < window and q90 > 1
-    plans = [((0.3, w1),),                                              # fits: the tiers' quantiles of the need
-             ((0.3, w1), (0.3, w2)),
-             ((0.9, 1),)]                                               # too narrow: the full window
-    for tiers in plans:
-        for fn in (tiered(tiers), jax.jit(tiered(tiers))):
-            got = [np.asarray(a) for a in fn(*args)]
-            np.testing.assert_array_equal(got[0], ref[0])
-            np.testing.assert_array_equal(got[1], ref[1])
+    for m in (len(q), len(q) - 1, 0):                  # M not a multiple of the fractions; no queries at all
+        a_m = args[:2] + [a[:m] for a in args[2:]]
+        ref = [np.asarray(a) for a in full(*a_m)]
+        if m == 0:
+            got = [np.asarray(a) for a in tiered(((0.3, 2),))(*a_m)]
+            assert got[0].shape == got[1].shape == (0,) and not got[2]
+            continue
+        lo = np.asarray(D.segment_searchsorted_jax(a_m[0], a_m[2], a_m[2] + a_m[3], a_m[4] - max_distance, "left",
+                                                   iters))
+        hi = np.asarray(D.segment_searchsorted_jax(a_m[0], a_m[2], a_m[2] + a_m[3], a_m[4] + max_distance, "right",
+                                                   iters))
+        need = np.sort(np.minimum(hi - lo, window))
+        M = len(need)
+
+        def need_after(*fracs):   # need of the last query of the tier ending after fracs (sized like the function)
+            n = 0
+            for f in fracs:
+                n += min(int(np.ceil(f * M)), M - n)
+            return int(need[n - 1])
+        w1, w2 = max(need_after(0.3), 1), max(need_after(0.3, 0.3), need_after(0.3) + 1, 2)
+        v1, v2 = max(need_after(0.33), 1), max(need_after(0.33, 0.33), need_after(0.33) + 1, 2)
+        assert w2 < window and v2 < window and need_after(0.9) > 1
+        plans = [(((0.3, w1),), True),                                   # fits: the tiers' quantiles of the need
+                 (((0.3, w1), (0.3, w2)), True),
+                 (((0.33, v1), (0.33, v2)), True),                       # ceil(0.33 M) leaves a remainder
+                 (((0.9, 1),), False)]                                   # too narrow: the full window
+        if need_after(0.3, 0.3) > w1 + 1:
+            plans.append((((0.3, w1), (0.3, w1 + 1)), False))           # only the middle tier too narrow
+        assert any(not f for _, f in plans[3:]) and sum(f for _, f in plans) >= 3
+        for tiers, fits in plans:
+            for fn in (tiered(tiers), jax.jit(tiered(tiers))):
+                got = [np.asarray(a) for a in fn(*a_m)]
+                np.testing.assert_array_equal(got[0], ref[0])
+                np.testing.assert_array_equal(got[1], ref[1])
+                assert bool(got[2]) is fits, (m, tiers)
     for bad in (((0.5, window),), ((0.6, 2), (0.5, 4)), ((0.3, 4), (0.3, 3)), ()):
         with pytest.raises(ValueError, match="window tiers"):
             D.window_tiers(window, bad)

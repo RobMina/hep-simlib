@@ -40,6 +40,13 @@ insertion point when there are none), so within `max_distance` it picks what `ne
 metric at least the squared key difference), and beyond
 it the nearest candidates, with their distance, in place of a uniform draw from the group.
 
+`nearest_in_window_tiered_jax` gives exactly what `nearest_in_window_jax` gives with `k=1, argmin=True`, but does less
+work when most queries need far fewer rows than the window. It sorts the queries by need (the rows of their window
+within `max_distance`) and lets the first fractions of that order search shorter windows (`window_tiers`: (fraction,
+width), ...); if any query needs more than its tier's width, the call falls back to the full window (`lax.cond`), so
+the plan changes only the speed. `diagnostics=True` also returns whether the tiers were taken. The metric must give an
+element the same value whatever the block's shape (plain elementwise arithmetic does).
+
 Both device twins rank a window's candidates by (distance, row) with `ranked_pick_jax` (`nearest_in_window_jax` with
 `k=1, argmin=True` takes the minimum directly). For k up to `SELECT_MAX_K` (32) it selects the k nearest in k passes
 over the window instead of sorting it: the position is the one `jnp.lexsort((rows, d2))` ranks pick-th (JAX's float
