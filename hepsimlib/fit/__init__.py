@@ -10,7 +10,8 @@
                  mean-plus-centred-terms gauge matrix; Asimov forecasts: Poisson and chained row information,
                  per-block profiling, weak eigen-directions, block correlations and fixed-block bias
     blockfit     a shared parameter vector and many small nuisance blocks (per event, track or channel): exact
-                 block-arrow Hessians of a JAX objective from Hessian-vector products, a damped Newton fit with Schur
+                 block-arrow Hessians of a JAX objective from Hessian-vector products (or the generalized
+                 Gauss-Newton matrix of an outer NLL on an inner map), a damped Newton fit with Schur
                  elimination of the blocks, held parameters and nuisances, the covariance with the blocks marginalised
     batched      many small bounded least-squares fits at once on the device: fixed-iteration Levenberg-Marquardt in
                  sine-mapped coordinates, Gauss-Newton polish, edm and Hessian checks (JAX)
@@ -21,7 +22,7 @@ NumPy and the standard library; JAX is imported only when a JAX Jacobian is aske
 from . import batched, blockfit, channels, fisher, objectives, optimize  # noqa: F401
 from ._backend import highest_precision, jacobian  # noqa: F401
 from .blockfit import (BlockFitResult, BlockTerms, block_covariance, block_terms, check_block_terms,  # noqa: F401
-                     fit_blocks, jax_objective)
+                     fit_blocks, gauss_newton_objective, gauss_newton_terms, jax_objective)
 from .channels import (ChannelBlocks, ChannelFitResult, ChannelProblem, Observed, blocks, channel_crb,  # noqa: F401
                        fit_channels, gauge, profile_log_gain, profile_offset, profile_slope)
 from .fisher import (block_correlations, chain_information, correlation, covariance, errors,  # noqa: F401
