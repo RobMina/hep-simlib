@@ -123,8 +123,7 @@ def jax_objective(fn, *, dtype=np.float64):
 
 
 def _bdot(a, b):
-    """Per-block dot products [B] of two [B, ...] arrays (float64 NumPy)."""
-    a, b = B.host64(a), B.host64(b)
+    """Per-block dot products [B] of two [B, ...] float64 NumPy arrays."""
     return np.sum((a * b).reshape(a.shape[0], -1), axis=1)
 
 
@@ -174,23 +173,21 @@ def gauss_newton_terms(inner, outer, theta, nu, *, dtype=np.float64, _compiled=N
         f = float(np.sum(B.host64(value(th, n))))
         cols = [column(th, n, zt.at[j].set(1), zn) for j in range(p)] + \
                [column(th, n, zt, zn.at[:, a].set(1)) for a in range(m)]
-    zd = [c[0] for c in cols]
-    gz, gt, gn = cols[0][1]
-    g_t = np.array([np.sum(_bdot(gz, zd[k])) for k in range(p)]) + B.host64(gt)
-    g_n = np.stack([_bdot(gz, zd[p + a]) for a in range(m)], axis=1) + B.host64(gn)
+    zd = [B.host64(c[0]) for c in cols]                      # to the host once: [B, ...] each
+    gz, gt, gn = (B.host64(x) for x in cols[0][1])
+    g_t = np.array([np.sum(_bdot(gz, zd[k])) for k in range(p)]) + gt
+    g_n = np.stack([_bdot(gz, zd[p + a]) for a in range(m)], axis=1) + gn
     H_tt = np.zeros((p, p))
     H_tn = np.zeros((Bn, p, m))
     H_nn = np.zeros((Bn, m, m))
     for j in range(p):
-        wz, wt, wn = cols[j][2]
-        wt, wn = B.host64(wt), B.host64(wn)
+        wz, wt, wn = (B.host64(x) for x in cols[j][2])
         for k in range(p):
             H_tt[k, j] = np.sum(_bdot(zd[k], wz)) + wt[k]
         for a in range(m):
             H_tn[:, j, a] = _bdot(zd[p + a], wz) + wn[:, a]
     for a in range(m):
-        wz, _, wn = cols[p + a][2]
-        wn = B.host64(wn)
+        wz, wn = B.host64(cols[p + a][2][0]), B.host64(cols[p + a][2][2])
         for c in range(m):
             H_nn[:, c, a] = _bdot(zd[p + c], wz) + wn[:, c]
     H_tt = 0.5 * (H_tt + H_tt.T)

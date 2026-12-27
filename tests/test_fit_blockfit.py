@@ -190,7 +190,8 @@ def test_a_non_finite_region_is_stepped_around(x64):
 
 def split_toy(seed=4, n_blocks=30, m=2, p=3, n=10, curl=0.4):
     """Poisson counts with log expectation ``z = inner(theta, nu)``: linear in (theta, nu) at ``curl=0``, curved
-    otherwise; ``outer`` adds a Gaussian prior on the nuisances and a direct theta term (a yield)."""
+    otherwise; ``outer`` adds a Gaussian prior on the nuisances, direct theta and theta-nu terms and a z-nu term (so
+    that every piece of the outer Hessian is non-zero)."""
     rng = np.random.default_rng(seed)
     A = rng.normal(0, 0.3, (n_blocks, n, p))
     C = rng.normal(0, 0.3, (n_blocks, n, m))
@@ -208,13 +209,13 @@ def split_toy(seed=4, n_blocks=30, m=2, p=3, n=10, curl=0.4):
 
     lin = np.einsum("bnp,p->bn", A, theta) + np.einsum("bnm,bm->bn", C, nu)
     z = lin + curl * np.sin(np.einsum("bnp,p->bn", E, theta) + np.einsum("bnm,bm->bn", F, nu))
-    k = rng.poisson(20.0 * np.exp(z + theta[0])).astype(np.float64)
+    k = rng.poisson(20.0 * np.exp(z + theta[0] + 0.3 * theta[1] * nu[:, :1])).astype(np.float64)
 
     def outer(z, th, v):
         import jax.numpy as jnp
         dt = z.dtype
-        eta = z + th[0]
-        prior = 0.5 * jnp.sum(v * v, axis=1) / 0.3 ** 2
+        eta = z + th[0] + 0.3 * th[1] * v[:, :1]               # a direct theta-nu coupling outside inner
+        prior = 0.5 * jnp.sum(v * v, axis=1) / 0.3 ** 2 + 0.2 * v[:, 0] * jnp.sum(z, axis=1) / z.shape[1]
         return jnp.sum(20.0 * jnp.exp(eta) - jnp.asarray(k, dt) * eta, axis=1) + prior
 
     def fn(th, v):
