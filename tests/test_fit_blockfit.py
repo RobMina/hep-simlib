@@ -307,6 +307,12 @@ def test_abs_curvature_takes_absolute_eigenvalues():
         a = np.maximum(np.abs(w[b]), BL._ABS_FLOOR * np.abs(w[b]).max())
         np.testing.assert_allclose(M[b] @ Q[b], Q[b] * a, atol=1e-12)
     assert np.all(np.linalg.eigvalsh(M) > 0)
+    info = {}
+    Z = BL._abs_eig(np.zeros((2, 3, 3)), info)            # a zero matrix: the floor scales with 1, no negative flag
+    np.testing.assert_array_equal(Z, np.broadcast_to(BL._ABS_FLOOR * np.eye(3), (2, 3, 3)))
+    assert not info
+    BL._abs_eig(H, info)
+    assert info["negative"]
 
 
 def wave_toy(seed=5, n_blocks=25):
@@ -338,10 +344,47 @@ def test_abs_curvature_steps_through_negative_curvature(x64, dtype):
     atol = 2e-2 if dtype == np.float32 else 1e-6
     np.testing.assert_allclose(res.theta, ref.theta, atol=atol)
     np.testing.assert_allclose(res.nu, ref.nu, atol=atol)
-    first = BL.fit_blocks(terms, value, th0, nu0, max_iter=1, covariance=False)
-    assert first.history[0]["decrement"] == np.inf
+    with pytest.raises(np.linalg.LinAlgError):                 # "as-is": no Newton step at the start
+        BL._schur_step(terms(th0, nu0), np.ones(1, bool), np.ones((n, 1), bool), 0.0)
     with pytest.raises(ValueError):
         BL.fit_blocks(terms, value, th0, nu0, curvature="clip")
+
+
+def test_abs_curvature_more_damping_shortens_the_step(x64):
+    """curvature="abs" damps after the eigenvalue modification: at a start with negative curvature in the blocks and
+    in the Schur complement, the step shrinks as the damping grows."""
+    fn, n = wave_toy()
+    terms, _ = BL.jax_objective(fn)
+    bt = terms(np.array([3.0]), np.full((n, 1), 0.2))
+    info = {}
+    BL._schur_step(bt, np.ones(1, bool), np.ones((n, 1), bool), 0.0, "abs", info)
+    assert info["negative"]
+    free, nfree = np.ones(1, bool), np.ones((n, 1), bool)
+    steps = (BL._schur_step(bt, free, nfree, lam, "abs") for lam in 10.0 ** np.arange(-3, 4))
+    norms = np.array([np.hypot(np.linalg.norm(dt), np.linalg.norm(dn)) for dt, dn, _ in steps])
+    assert np.all(np.diff(norms) <= 1e-12 * norms[0]) and norms[-1] < 0.1 * norms[0], norms
+
+
+def test_abs_curvature_flat_and_saddle_blocks(x64):
+    """A nuisance the NLL does not depend on (a zero H_nn block) still fits under curvature="abs"; a start at a
+    saddle (zero gradient, negative curvature) is not reported as converged."""
+    fn, n = wave_toy()
+
+    def flat(th, v):                                        # nu[:, 1] does not enter: zero curvature, zero gradient
+        return fn(th, v[:, :1]) + 0.0 * v[:, 1]
+
+    terms, value = BL.jax_objective(flat)
+    res = BL.fit_blocks(terms, value, np.zeros(1), np.full((n, 2), 0.4), curvature="abs")
+    assert res.converged, res.message
+    ref = BL.fit_blocks(*BL.jax_objective(fn), np.zeros(1), np.full((n, 1), 0.4), tol=1e-14)
+    np.testing.assert_allclose(res.theta, ref.theta, atol=1e-6)
+
+    def saddle(th, v):                                      # th^2 - nu^2 per block: a saddle at zero
+        return th[0] ** 2 - v[:, 0] ** 2
+
+    terms, value = BL.jax_objective(saddle)
+    res = BL.fit_blocks(terms, value, np.zeros(1), np.zeros((3, 1)), curvature="abs")
+    assert not res.converged and "saddle" in res.message
 
 
 def test_abs_curvature_changes_nothing_on_a_convex_fit(x64):
