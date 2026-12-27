@@ -251,6 +251,63 @@ def test_nearest_in_window_jax_matches_host_rule(x64, k, argmin, dtype):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
+def test_nearest_in_window_tiered_is_the_full_window(x64, dtype):
+    """nearest_in_window_tiered_jax: the same (row, far) as nearest_in_window_jax (k=1, argmin) for every query,
+    whether the plan fits (tiers taken) or not (a tier too narrow: the full window), also under jit; the plan is
+    validated."""
+    import jax
+    import jax.numpy as jnp
+    rng = np.random.default_rng(12)
+    lib_group, q_group = _groups(rng)
+    lib, q = _points(rng, len(lib_group), dtype), _points(rng, len(q_group), dtype)
+    max_distance = 4.0
+    codes, group = np.unique(lib_group, axis=0, return_inverse=True)
+    order, start, count, ks, window = D.window_table(group.reshape(-1), lib[:, 0], len(codes), max_distance)
+    slot = np.array([next((j for j, c in enumerate(codes) if np.array_equal(c, g)), -1) for g in q_group])
+    st = np.where(slot >= 0, start[np.maximum(slot, 0)], 0)
+    ct = np.where(slot >= 0, count[np.maximum(slot, 0)], 0)
+    iters = int(count.max()).bit_length() + 1
+    other = jnp.asarray(lib[order, 1])
+    args = [jnp.asarray(a) for a in (ks, order, st, ct, q[:, 0], q[:, 1])]
+    assert window >= 8
+
+    def full(ks_, order_, st_, ct_, qx, qy):
+        def metric(ci):
+            return (qx[:, None] - ks_[ci]) ** 2 + (qy[:, None] - other[ci]) ** 2
+        return D.nearest_in_window_jax(ks_, order_, st_, ct_, qx, max_distance, window, iters, metric,
+                                       jnp.zeros(qx.shape), k=1, argmin=True)
+
+    def tiered(tiers):
+        def run(ks_, order_, st_, ct_, qx, qy):
+            def metric(ci, qi):
+                return (qx[qi][:, None] - ks_[ci]) ** 2 + (qy[qi][:, None] - other[ci]) ** 2
+            return D.nearest_in_window_tiered_jax(ks_, order_, st_, ct_, qx, max_distance, window, iters, metric,
+                                                  tiers)
+        return run
+    ref = [np.asarray(a) for a in full(*args)]
+    lo = np.asarray(D.segment_searchsorted_jax(args[0], args[2], args[2] + args[3], args[4] - max_distance, "left",
+                                               iters))
+    hi = np.asarray(D.segment_searchsorted_jax(args[0], args[2], args[2] + args[3], args[4] + max_distance, "right",
+                                               iters))
+    need = np.sort(np.minimum(hi - lo, window))
+    M = len(need)
+    q30, q60, q90 = (int(need[int(np.ceil(f * M)) - 1]) for f in (0.3, 0.6, 0.9))
+    w1, w2 = max(q30, 1), max(q60, q30 + 1, 2)
+    assert w2 < window and q90 > 1
+    plans = [((0.3, w1),),                                              # fits: the tiers' quantiles of the need
+             ((0.3, w1), (0.3, w2)),
+             ((0.9, 1),)]                                               # too narrow: the full window
+    for tiers in plans:
+        for fn in (tiered(tiers), jax.jit(tiered(tiers))):
+            got = [np.asarray(a) for a in fn(*args)]
+            np.testing.assert_array_equal(got[0], ref[0])
+            np.testing.assert_array_equal(got[1], ref[1])
+    for bad in (((0.5, window),), ((0.6, 2), (0.5, 4)), ((0.3, 4), (0.3, 3)), ()):
+        with pytest.raises(ValueError, match="window tiers"):
+            D.window_tiers(window, bad)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("k,w", ((1, 16), (3, 16), (8, 64), (8, 5), (40, 64)))
 def test_ranked_pick_is_the_lexsort_rank(x64, dtype, k, w):
     """ranked_pick_jax: the window position jnp.lexsort((rows, d2)) ranks pick-th (also under jit), with ties in

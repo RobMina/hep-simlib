@@ -9,11 +9,12 @@ Host side (NumPy): ``cell_index`` (closed upper edge), ``occupied_cells``, ``nea
 ``key_pool``, ``nearest_rows``, ``nearest_by_group``, ``window_table``, ``nearest_centered``, ``gather_rows``,
 ``frame``, ``rotate_z`` and ``symmetric_transfer``. Device side (JAX, imported inside each function):
 ``cell_index_jax``, ``cell_draw_jax``, ``segment_searchsorted_jax``, ``key_pool_jax``, ``ranked_pick_jax``,
-``nearest_in_window_jax``, ``nearest_centered_jax`` and ``gather_rows_jax`` (with the same float64
-uniforms they draw the same donors as the host), ``rotate_z_jax`` and ``symmetric_transfer_jax`` (in the vectors'
-floating dtype). Draw indices are int64 (JAX needs x64); ``jnp.searchsorted`` keeps its own index dtype. What the
-groups, cells, keys and distances mean, and how a donor's pattern is placed at the query, stay with the caller
-(``symmetric_transfer`` places it by a rotation the caller declares).
+``nearest_in_window_jax``, ``nearest_in_window_tiered_jax``, ``nearest_centered_jax`` and ``gather_rows_jax``
+(with the same float64 uniforms they draw the same donors as the host), ``rotate_z_jax`` and
+``symmetric_transfer_jax`` (in the vectors' floating dtype). Draw indices are int64 (JAX needs x64);
+``jnp.searchsorted`` keeps its own index dtype. What the groups, cells, keys and distances mean, and how a donor's
+pattern is placed at the query, stay with the caller (``symmetric_transfer`` places it by a rotation the caller
+declares).
 """
 from __future__ import annotations
 
@@ -402,6 +403,78 @@ def nearest_in_window_jax(sorted_key, sorted_rows, start, count, query, max_dist
         nearest = jnp.take_along_axis(rows, chosen[:, None], axis=1)[:, 0]
     nearest = jnp.clip(nearest, 0, sorted_rows.shape[0] - 1)
     far = ~(d2c <= max_distance * max_distance) | (pick >= window) | (count == 0)
+    return nearest, far
+
+
+def window_tiers(window, tiers):
+    """Static plan of :func:`nearest_in_window_tiered_jax`: ``tiers`` ((fraction of the queries, window width), ...)
+    with widths increasing and below ``window`` and fractions summing to less than 1; the rest of the queries take the
+    full window. Returns the validated tuple of (fraction, width)."""
+    out, total, last = [], 0.0, 0
+    for frac, width in tiers:
+        frac, width = float(frac), int(width)
+        if not (0.0 < frac < 1.0) or not (last < width < int(window)):
+            raise ValueError(f"window tiers need fractions in (0, 1) and increasing widths below {window}: {tiers}")
+        total += frac
+        last = width
+        out.append((frac, width))
+    if not out or total >= 1.0:
+        raise ValueError(f"window tiers need at least one tier and fractions summing below 1: {tiers}")
+    return tuple(out)
+
+
+def nearest_in_window_tiered_jax(sorted_key, sorted_rows, start, count, query, max_distance, window, iters, metric,
+                                 tiers):
+    """:func:`nearest_in_window_jax` with ``k=1, argmin=True`` (the nearest, ties to the lowest row), computed in
+    tiers of shorter windows: the same (row, far) for every query.
+
+    A query needs the first ``min(hi - lo, window)`` rows of its window (the rows with key within ``max_distance``).
+    The queries are sorted by that need; with ``tiers`` (:func:`window_tiers`: (fraction, width), ...) the first
+    ``ceil(fraction M)`` queries of the order take the first tier's width, the next the second's, and the rest the
+    full ``window``. If any query of a tier needs more than its width, the whole call takes the full window instead
+    (``lax.cond``), so the result never depends on the plan; with need-sorted tiers the work is about
+    sum(fraction x width) + rest x window instead of M x window. ``metric(ci, qi)`` returns the squared distances
+    (len(qi), width) of queries ``qi`` (indices into the M queries) to the rows at sorted positions ``ci``."""
+    import jax
+    import jax.numpy as jnp
+    plan = window_tiers(window, tiers)
+    M = query.shape[0]
+    lo = segment_searchsorted_jax(sorted_key, start, start + count, query - max_distance, "left", iters)
+    hi = segment_searchsorted_jax(sorted_key, start, start + count, query + max_distance, "right", iters)
+    need = jnp.minimum(hi - lo, window)
+    big = jnp.iinfo(sorted_rows.dtype).max
+
+    def block(qi, width):
+        lo_b, hi_b = lo[qi], hi[qi]
+        idx = lo_b[:, None] + jnp.arange(width)
+        inwin = idx < hi_b[:, None]
+        ci = jnp.clip(idx, 0, sorted_key.shape[0] - 1)
+        d2 = jnp.where(inwin, jnp.maximum(metric(ci, qi), 0.0), jnp.inf)
+        rows = sorted_rows[ci]
+        d2c = jnp.min(d2, axis=1)
+        tie = (d2 == d2c[:, None]) & inwin
+        return jnp.min(jnp.where(tie, rows, big), axis=1), d2c
+
+    sizes, a = [], 0
+    for frac, width in plan:
+        n = min(int(np.ceil(frac * M)), M - a)
+        sizes.append((a, n, width))
+        a += n
+    sizes.append((a, M - a, int(window)))
+    order = jnp.argsort(need, stable=True)
+    fits = jnp.array(True)
+    for a, n, width in sizes[:-1]:
+        if n:
+            fits &= need[order[a + n - 1]] <= width
+
+    def tiered(_):
+        parts = [block(order[a:a + n], width) for a, n, width in sizes if n]
+        inv = jnp.argsort(order)
+        return tuple(jnp.concatenate([p[i] for p in parts])[inv] for i in range(2))
+
+    nearest, d2c = jax.lax.cond(fits, tiered, lambda _: block(jnp.arange(M), int(window)), None)
+    nearest = jnp.clip(nearest, 0, sorted_rows.shape[0] - 1)
+    far = ~(d2c <= max_distance * max_distance) | (count == 0)
     return nearest, far
 
 
