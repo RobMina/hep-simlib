@@ -269,22 +269,20 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     wh = (hi[:, None] - mt[:, None] + walk[:, None] * (c[:, None] + sq[:, None] * u)) / st[:, None]
     M = _std_moments(wl, wh)
     P = len(INFO_PARAMETERS)
-    A = np.zeros((n, u.shape[1], P))
-    B = np.zeros_like(A)
-    C = np.zeros_like(A)
-    A[..., 0] = u / sq[:, None]
-    B[..., 1] = 1.0 / st[:, None]
-    A[..., 2] = u * u - 1.0
-    A[..., 3] = -1.0
-    C[..., 3] = 1.0
-    B[..., 4] = -(c[:, None] + sq[:, None] * u) / st[:, None]
-
-    def outer(X, Y, m):
-        return np.einsum("nk,nki,nkj->nij", wu * m, X, Y)
-
-    info = (outer(A, A, M[0]) + outer(A, B, M[1]) + outer(B, A, M[1])
-            + outer(A, C, M[2]) + outer(C, A, M[2]) + outer(B, B, M[2])
-            + outer(B, C, M[3]) + outer(C, B, M[3]) + outer(C, C, M[4]))
+    K = u.shape[1]
+    Z = np.zeros((n, K, 3, P))                   # the score's coefficients of w^0, w^1, w^2: A, B, C
+    Z[..., 0, 0] = u / sq[:, None]
+    Z[..., 1, 1] = 1.0 / st[:, None]
+    Z[..., 0, 2] = u * u - 1.0
+    Z[..., 0, 3] = -1.0
+    Z[..., 2, 3] = 1.0
+    Z[..., 1, 4] = -(c[:, None] + sq[:, None] * u) / st[:, None]
+    # E_w[s s^T] at a node = sum_ab Z_a M_(a+b) Z_b^T; summed over the nodes with their weights as one batched matmul
+    # (a [n, P, 3K] x [n, 3K, P] product), not nine 3-operand einsums (unoptimised, ~60 % of a marginal fit's time)
+    # (the node weight folded into the [n, K, 3, 3] moments, so no weighted copy of Z is held)
+    Mab = np.stack([np.stack([wu * M[a + b] for b in range(3)], -1) for a in range(3)], -2)    # [n, K, 3, 3]
+    Y = Mab @ Z                                                                                # [n, K, 3, P]
+    info = np.swapaxes(Z.reshape(n, 3 * K, P), 1, 2) @ Y.reshape(n, 3 * K, P)
     # silent: P(miss) (d log P(miss))^2 in the predictors; censored_nll's analytic gradient is -d log P(miss)
     pr = CrossingPrediction(mq, mt, lsq, lst, walk, ref)
     sl = Selection(lthr, lo, hi)
