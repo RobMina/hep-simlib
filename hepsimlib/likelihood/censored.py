@@ -279,10 +279,10 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     Z[..., 1, 4] = -(c[:, None] + sq[:, None] * u) / st[:, None]
     # E_w[s s^T] at a node = sum_ab Z_a M_(a+b) Z_b^T; summed over the nodes with their weights as one batched matmul
     # (a [n, P, 3K] x [n, 3K, P] product), not nine 3-operand einsums (unoptimised, ~60 % of a marginal fit's time)
-    Mab = np.stack([np.stack([M[a + b] for b in range(3)], -1) for a in range(3)], -2)     # [n, K, 3, 3]
-    Y = Mab @ Z                                                                           # [n, K, 3, P]
-    Zw = (wu[:, :, None, None] * Z).reshape(n, 3 * K, P)
-    info = np.swapaxes(Zw, 1, 2) @ Y.reshape(n, 3 * K, P)
+    # (the node weight folded into the [n, K, 3, 3] moments, so no weighted copy of Z is held)
+    Mab = np.stack([np.stack([wu * M[a + b] for b in range(3)], -1) for a in range(3)], -2)    # [n, K, 3, 3]
+    Y = Mab @ Z                                                                                # [n, K, 3, P]
+    info = np.swapaxes(Z.reshape(n, 3 * K, P), 1, 2) @ Y.reshape(n, 3 * K, P)
     # silent: P(miss) (d log P(miss))^2 in the predictors; censored_nll's analytic gradient is -d log P(miss)
     pr = CrossingPrediction(mq, mt, lsq, lst, walk, ref)
     sl = Selection(lthr, lo, hi)
