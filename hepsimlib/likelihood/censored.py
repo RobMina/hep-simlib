@@ -219,6 +219,22 @@ INFO_PARAMETERS = PREDICTORS + ("log_threshold",)
 _INFO_GL = {}
 
 
+def _ndtr_diff(b, lo, hi):
+    """Phi(hi) - Phi(lo) (lo <= hi), from the upper tail where lo > 0: Phi rounds to 1 there (above ~5.4 in float32,
+    ~8.3 in float64), which would lose the whole difference."""
+    xp = b.xp
+    return xp.where(lo > 0, b.ndtr(-lo) - b.ndtr(-hi), b.ndtr(hi) - b.ndtr(lo))
+
+
+def _matmul(b, x, y):
+    """x @ y; on JAX at the highest precision (a float32 dot on Ampere and newer GPUs may otherwise run in TF32, ~5e-4
+    relative, as the other fit matmuls guard against: ``hepsimlib.fit``)."""
+    if not b.jax:
+        return x @ y
+    import jax
+    return b.xp.matmul(x, y, precision=jax.lax.Precision.HIGHEST)
+
+
 def _std_moments(lo, hi, b=None):
     """``M_j = int_lo^hi phi(w) w^j dw``, j = 0..4, for a standard normal (NumPy or JAX, ``b`` the backend; infinite
     bounds allowed)."""
@@ -226,7 +242,7 @@ def _std_moments(lo, hi, b=None):
     xp = b.xp
     lo, hi = xp.clip(lo, -CLIP, CLIP), xp.clip(hi, -CLIP, CLIP)
     pl, ph = xp.exp(-0.5 * lo * lo - LOG_SQRT_2PI), xp.exp(-0.5 * hi * hi - LOG_SQRT_2PI)
-    m0 = b.ndtr(hi) - b.ndtr(lo)
+    m0 = _ndtr_diff(b, lo, hi)
     m1 = pl - ph
     m2 = m0 + lo * pl - hi * ph
     m3 = 2 * m1 + lo ** 2 * pl - hi ** 2 * ph
@@ -287,22 +303,22 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     # (a [n, P, 3K] x [n, 3K, P] product), not nine 3-operand einsums (unoptimised, ~60 % of a marginal fit's time)
     # (the node weight folded into the [n, K, 3, 3] moments, so no weighted copy of Z is held)
     Mab = xp.stack([xp.stack([wu * M[i + j] for j in range(3)], -1) for i in range(3)], -2)   # [n, K, 3, 3]
-    Y = Mab @ Z                                                                               # [n, K, 3, P]
-    info = xp.swapaxes(Z.reshape(n, 3 * K, P), 1, 2) @ Y.reshape(n, 3 * K, P)
+    Y = _matmul(b, Mab, Z)                                                                    # [n, K, 3, P]
+    info = _matmul(b, xp.swapaxes(Z.reshape(n, 3 * K, P), 1, 2), Y.reshape(n, 3 * K, P))
     # silent: P(miss) (d log P(miss))^2 in the predictors; -d log P(miss) is censored_nll's analytic miss gradient
     p_raw, parts = _miss_parts(b, mq, mt, sq, st, walk, ref, lthr, lo, hi)
     tiny = xp.finfo(dt).tiny
     p_miss = xp.maximum(p_raw, tiny)               # exp of censored_nll's floored -log P(miss)
     g = _miss_gradient(b, mq, mt, sq, st, walk, ref, lthr, lo, hi, p_raw, parts)
     p_seen = 1.0 - p_miss
-    s_miss = xp.where((p_miss > 0)[:, None] & xp.isfinite(g), -g, 0.0)
+    s_miss = xp.where(xp.isfinite(g), -g, 0.0)
     # threshold: information of the detection outcome only (Bernoulli in D = d P(miss) / d log_threshold); see the
     # docstring for why the support edge is left out
     ac = xp.clip(a, -CLIP, CLIP)                                                  # no threshold: a = -inf
     pa = xp.exp(-0.5 * ac ** 2 - LOG_SQRT_2PI)
     wl_a = (lo - mt + walk * (c + sq * ac)) / st
     wh_a = (hi - mt + walk * (c + sq * ac)) / st
-    D = pa * (b.ndtr(xp.clip(wh_a, -CLIP, CLIP)) - b.ndtr(xp.clip(wl_a, -CLIP, CLIP))) / sq
+    D = pa * _ndtr_diff(b, xp.clip(wl_a, -CLIP, CLIP), xp.clip(wh_a, -CLIP, CLIP)) / sq
     D = xp.where(xp.isfinite(D), D, 0.0)
     ok = (p_miss > tiny) & (p_seen > tiny)
     col = xp.where(ok[:, None], D[:, None] * s_miss / xp.maximum(p_seen, tiny)[:, None], 0.0)          # [n, 5]
