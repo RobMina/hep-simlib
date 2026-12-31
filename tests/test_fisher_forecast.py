@@ -119,6 +119,39 @@ def test_miss_score_without_threshold():
     assert np.all(np.isfinite(I)) and I[1, 1] > 0 and np.all(I[5] == 0)
 
 
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+def test_censored_information_jax_twin(dtype, x64):
+    """JAX inputs: the information in the input dtype, jit-compiled, equal to NumPy's (every CASES row and a batch
+    with no threshold, a far-off threshold and an open window), and the closed-form miss gradient equal to NumPy's."""
+    import jax
+    import jax.numpy as jnp
+    rows = [_pred_sel(**c) for c in CASES]
+    rows.append(_pred_sel(mu_logq=REF - 30.0))
+    pr0, sl0 = _pred_sel()
+    rows.append((pr0, sl0._replace(log_threshold=-np.inf)))
+    rows.append((pr0, sl0._replace(t_lo=-np.inf, t_hi=np.inf)))
+    pred = L.CrossingPrediction(*(np.array([np.broadcast_to(r[0][j], ()) for r in rows], float) for j in range(6)))
+    sel = L.Selection(*(np.array([np.broadcast_to(r[1][j], ()) for r in rows], float) for j in range(3)))
+    ref, ps_ref = L.censored_information(pred, sel, return_p_seen=True)
+    _, gref = L.censored_nll(pred, sel, np.zeros(len(rows), bool), grad=True)
+    jp = L.CrossingPrediction(*(jnp.asarray(v, dtype) for v in pred))
+    js = L.Selection(*(jnp.asarray(v, dtype) for v in sel))
+    got, ps = jax.jit(lambda p, s: L.censored_information(p, s, return_p_seen=True))(jp, js)
+    assert got.dtype == dtype and got.shape == ref.shape
+    scale = np.sqrt(np.outer(np.diag(ref.sum(0)), np.diag(ref.sum(0)))) / len(rows)
+    tol = 1e-10 if dtype == "float64" else 2e-4
+    np.testing.assert_allclose(np.asarray(got, float) / scale, ref / scale, atol=tol)
+    np.testing.assert_allclose(np.asarray(ps, float), ps_ref, atol=tol)
+    _, gj = L.censored_nll(jp, js, jnp.zeros(len(rows), bool), grad=True)
+    assert gj.dtype == dtype
+    fin = np.isfinite(gref)
+    if dtype == "float64":
+        np.testing.assert_array_equal(np.isfinite(np.asarray(gj)), fin)
+    fin &= np.isfinite(np.asarray(gj))
+    assert fin.sum() >= 5 * (len(rows) - 2)
+    np.testing.assert_allclose(np.asarray(gj, float)[fin], gref[fin], rtol=tol, atol=tol)
+
+
 def test_borel_gradient_at_zero(x64):
     import jax
     import jax.numpy as jnp

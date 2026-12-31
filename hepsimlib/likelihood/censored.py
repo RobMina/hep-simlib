@@ -22,13 +22,15 @@ with ``sigma = exp(log_sigma)``. The selection keeps ``log q >= log_threshold`` 
   (2004) 251-260), reimplemented here for NumPy and JAX. They are accurate to about 1e-15 absolute, so the miss
   probability is exact at double precision: no quadrature over the charge.
 
-The value runs in NumPy (float64, SciPy) or JAX (the input dtype, differentiable). ``grad=True`` (NumPy) returns the
-analytic gradient with respect to the five predictors, ``[n, 5]`` in the order of :class:`CrossingPrediction`. It
-comes from the closed-form derivatives of the bivariate normal and is the exact derivative of the value. The
-caller chains it to its own parameters, for example per-channel gains on ``mu_logq`` and offsets on ``mu_t``.
+The value runs in NumPy (float64, SciPy) or JAX (the input dtype, differentiable). ``grad=True`` returns the
+analytic gradient with respect to the five predictors, ``[n, 5]`` in the order of :class:`CrossingPrediction`, in
+either backend. It comes from the closed-form derivatives of the bivariate normal and is the exact derivative of the
+value. The caller chains it to its own parameters, for example per-channel gains on ``mu_logq`` and offsets on
+``mu_t``.
 
 :func:`censored_information` is the expected (Fisher) information of one crossing in the five predictors and the log
 threshold, ``E[score score^T]`` under the model itself: the information an Asimov forecast chains to its parameters.
+It too runs in either backend (JAX: the input dtype, jit-safe), so a fit on an accelerator keeps it on the device.
 """
 from typing import NamedTuple
 
@@ -114,15 +116,16 @@ def bvn_upper(h, k, r):
     return xp.clip(xp.where(big, high, low), 0.0, 1.0)
 
 
-def _bvn_upper_grad(h, k, r):
-    """Partial derivatives of :func:`bvn_upper` in h, k and r (NumPy, closed form)."""
-    from scipy.special import ndtr
-    q = np.sqrt((1 - r) * (1 + r))
-    ph = np.exp(-0.5 * h * h - LOG_SQRT_2PI)
-    pk = np.exp(-0.5 * k * k - LOG_SQRT_2PI)
-    dh = -ph * ndtr((r * h - k) / q)
-    dk = -pk * ndtr((r * k - h) / q)
-    dr = np.exp(-(h * h - 2 * r * h * k + k * k) / (2 * q * q)) / (2 * np.pi * q)
+def _bvn_upper_grad(h, k, r, b=None):
+    """Partial derivatives of :func:`bvn_upper` in h, k and r (closed form; NumPy or JAX, ``b`` the backend)."""
+    b = backend(h, k, r) if b is None else b
+    xp = b.xp
+    q = xp.sqrt((1 - r) * (1 + r))
+    ph = xp.exp(-0.5 * h * h - LOG_SQRT_2PI)
+    pk = xp.exp(-0.5 * k * k - LOG_SQRT_2PI)
+    dh = -ph * b.ndtr((r * h - k) / q)
+    dk = -pk * b.ndtr((r * k - h) / q)
+    dr = xp.exp(-(h * h - 2 * r * h * k + k * k) / (2 * q * q)) / (float(2 * np.pi) * q)
     return dh, dk, dr
 
 
@@ -151,9 +154,36 @@ def _miss_parts(b, mq, mt, sq, st, walk, ref, lthr, lo, hi):
     return p_miss, dict(a=a, c=c, s=s, rho=rho, L=Lp, U=Up)
 
 
+def _miss_gradient(b, mq, mt, sq, st, walk, ref, lthr, lo, hi, p_miss, p):
+    """``d (-log P(miss)) / d predictors`` ``[..., 5]`` (closed form, either backend), from :func:`_miss_parts`."""
+    xp = b.xp
+    a, c, sd, rho, Lp, Up = (p[k] for k in ("a", "c", "s", "rho", "L", "U"))
+    zero = xp.zeros_like(a)
+    inA = xp.abs(a) < CLIP                    # no threshold (a = -inf): a does not move with the predictors
+    a = xp.clip(a, -CLIP, CLIP)
+    da = [xp.where(inA, -1 / sq, 0.0), zero, xp.where(inA, -a, 0.0), zero, zero]
+    dc = [-walk + zero, xp.ones_like(a), zero, zero, -(mq - ref) + zero]
+    ds = [zero, zero, (walk * sq) ** 2 / sd, st ** 2 / sd, walk * sq ** 2 / sd]
+    drho = [zero, zero, rho * (1 - (walk * sq / sd) ** 2), -rho * (st / sd) ** 2, -sq / sd - rho * walk * sq ** 2 / sd ** 2]
+    inL = xp.abs((lo - c) / sd) < CLIP
+    inU = xp.abs((hi - c) / sd) < CLIP
+    phi_a = xp.exp(-0.5 * a * a - LOG_SQRT_2PI)
+    h1, k1, r1 = _bvn_upper_grad(a, -Lp, -rho, b)
+    h2, k2, r2 = _bvn_upper_grad(a, Up, rho, b)
+    pm = xp.maximum(p_miss, xp.finfo(p_miss.dtype).tiny)
+    out = []
+    for j in range(5):
+        dL = xp.where(inL, (-dc[j] - Lp * ds[j]) / sd, 0.0)
+        dU = xp.where(inU, (-dc[j] - Up * ds[j]) / sd, 0.0)
+        dp = phi_a * da[j] + h1 * da[j] - k1 * dL - r1 * drho[j] + h2 * da[j] + k2 * dU + r2 * drho[j]
+        out.append(-dp / pm)
+    return xp.stack(out, -1)
+
+
 def censored_nll(pred, sel, seen, logq=None, t=None, *, grad=False):
     """Per-crossing NLL (module docstring). ``seen`` boolean; ``logq`` and ``t`` are read on seen crossings only
-    (anything, NaN included, elsewhere). ``grad=True`` (NumPy): also ``d nll / d predictors``, ``[..., 5]``."""
+    (anything, NaN included, elsewhere). ``grad=True``: also ``d nll / d predictors``, ``[..., 5]`` (the closed
+    form, NumPy or JAX)."""
     logq = np.nan if logq is None else logq
     t = np.nan if t is None else t
     b, (mq, mt, lsq, lst, walk, ref), (lthr, lo, hi), s, lq, tm = _prepare(pred, sel, seen, logq, t)
@@ -170,35 +200,10 @@ def censored_nll(pred, sel, seen, logq=None, t=None, *, grad=False):
     nll = xp.where(s, seen_term, -xp.log(xp.maximum(p_miss, xp.finfo(p_miss.dtype).tiny)))
     if not grad:
         return nll
-    if b.jax:
-        raise ValueError("grad=True is the NumPy analytic gradient; use jax.grad with JAX inputs")
-    g = np.zeros(nll.shape + (5,))
-    g[..., 0] = np.where(s, -z / sq, 0.0)
-    g[..., 1] = np.where(s, -r / st, 0.0)
-    g[..., 2] = np.where(s, 1 - z * z, 0.0)
-    g[..., 3] = np.where(s, 1 - r * r, 0.0)
-    g[..., 4] = np.where(s, r * (lq_s - ref) / st, 0.0)
-    a, c, sd, rho, Lp, Up = (p[k] for k in ("a", "c", "s", "rho", "L", "U"))
-    # derivatives of the pieces in the predictors (mu_logq, mu_t, log_sigma_q, log_sigma_t, walk)
-    zero = np.zeros_like(a)
-    inA = np.abs(a) < CLIP                    # no threshold (a = -inf): a does not move with the predictors
-    a = np.clip(a, -CLIP, CLIP)
-    da = [np.where(inA, -1 / sq, 0.0), zero, np.where(inA, -a, 0.0), zero, zero]
-    dc = [-walk, np.ones_like(a), zero, zero, -(mq - ref)]
-    ds = [zero, zero, (walk * sq) ** 2 / sd, st ** 2 / sd, walk * sq ** 2 / sd]
-    drho = [zero, zero, rho * (1 - (walk * sq / sd) ** 2), -rho * (st / sd) ** 2, -sq / sd - rho * walk * sq ** 2 / sd ** 2]
-    inL = np.abs((lo - c) / sd) < CLIP
-    inU = np.abs((hi - c) / sd) < CLIP
-    phi_a = np.exp(-0.5 * a * a - LOG_SQRT_2PI)
-    h1, k1, r1 = _bvn_upper_grad(a, -Lp, -rho)
-    h2, k2, r2 = _bvn_upper_grad(a, Up, rho)
-    pm = np.maximum(p_miss, np.finfo(np.float64).tiny)
-    for j in range(5):
-        dL = np.where(inL, (-dc[j] - Lp * ds[j]) / sd, 0.0)
-        dU = np.where(inU, (-dc[j] - Up * ds[j]) / sd, 0.0)
-        dp = phi_a * da[j] + h1 * da[j] - k1 * dL - r1 * drho[j] + h2 * da[j] + k2 * dU + r2 * drho[j]
-        g[..., j] = np.where(s, g[..., j], -dp / pm)
-    return nll, g
+    # seen: the joint density's gradient; silent: -d log P(miss) (derivatives of the pieces in the predictors)
+    gs = xp.stack([-z / sq, -r / st, 1 - z * z, 1 - r * r, r * (lq_s - ref) / st], -1)
+    gm = _miss_gradient(b, mq, mt, sq, st, walk, ref, lthr, lo, hi, p_miss, p)
+    return nll, xp.where(s[..., None], gs, gm)
 
 
 def p_selected(pred, sel):
@@ -214,12 +219,14 @@ INFO_PARAMETERS = PREDICTORS + ("log_threshold",)
 _INFO_GL = {}
 
 
-def _std_moments(lo, hi):
-    """``M_j = int_lo^hi phi(w) w^j dw``, j = 0..4, for a standard normal (NumPy; infinite bounds allowed)."""
-    from scipy.special import ndtr
-    lo, hi = np.clip(lo, -CLIP, CLIP), np.clip(hi, -CLIP, CLIP)
-    pl, ph = np.exp(-0.5 * lo * lo - LOG_SQRT_2PI), np.exp(-0.5 * hi * hi - LOG_SQRT_2PI)
-    m0 = ndtr(hi) - ndtr(lo)
+def _std_moments(lo, hi, b=None):
+    """``M_j = int_lo^hi phi(w) w^j dw``, j = 0..4, for a standard normal (NumPy or JAX, ``b`` the backend; infinite
+    bounds allowed)."""
+    b = backend(lo, hi) if b is None else b
+    xp = b.xp
+    lo, hi = xp.clip(lo, -CLIP, CLIP), xp.clip(hi, -CLIP, CLIP)
+    pl, ph = xp.exp(-0.5 * lo * lo - LOG_SQRT_2PI), xp.exp(-0.5 * hi * hi - LOG_SQRT_2PI)
+    m0 = b.ndtr(hi) - b.ndtr(lo)
     m1 = pl - ph
     m2 = m0 + lo * pl - hi * ph
     m3 = 2 * m1 + lo ** 2 * pl - hi ** 2 * ph
@@ -229,8 +236,7 @@ def _std_moments(lo, hi):
 
 def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     """Expected (Fisher) information of the censored crossing likelihood, per crossing, in
-    ``INFO_PARAMETERS`` = (mu_logq, mu_t, log_sigma_q, log_sigma_t, walk, log_threshold): ``[..., 6, 6]`` (NumPy,
-    float64).
+    ``INFO_PARAMETERS`` = (mu_logq, mu_t, log_sigma_q, log_sigma_t, walk, log_threshold): ``[..., 6, 6]``.
 
     It is ``E[s s^T]`` with ``s`` the score of the observed outcome under the model: a selected pulse contributes
     ``int_seen f s s^T`` over the selected region, a miss ``P(miss) (d log P(miss)) (d log P(miss))^T``. With
@@ -247,64 +253,67 @@ def censored_information(pred, sel, *, nodes=64, return_p_seen=False):
     it), and it keeps ``E[score] = 0``.
 
     Summed over crossings and chained to a fit's parameters (``J^T I J``), this is the Asimov Fisher matrix of the
-    censored fit. ``return_p_seen``: also return the selection probability ``[...]``."""
-    from scipy.special import ndtr
+    censored fit. ``return_p_seen``: also return the selection probability ``[...]``. NumPy inputs: float64 NumPy
+    out; JAX inputs: the input dtype, jit-safe (``nodes`` static)."""
     b, (mq, mt, lsq, lst, walk, ref), (lthr, lo, hi), _, _, _ = _prepare(pred, sel, False, np.nan, np.nan)
-    if b.jax:
-        raise ValueError("censored_information is NumPy only")
+    xp = b.xp
     shape = mq.shape
-    mq, mt, lsq, lst, walk, ref, lthr, lo, hi = (np.ravel(v) for v in (mq, mt, lsq, lst, walk, ref, lthr, lo, hi))
-    sq, st = np.exp(lsq), np.exp(lst)
+    mq, mt, lsq, lst, walk, ref, lthr, lo, hi = (xp.ravel(v) for v in (mq, mt, lsq, lst, walk, ref, lthr, lo, hi))
+    dt = mq.dtype
+    sq, st = xp.exp(lsq), xp.exp(lst)
     n = mq.size
     a = (lthr - mq) / sq
     if nodes not in _INFO_GL:
         _INFO_GL[nodes] = np.polynomial.legendre.leggauss(nodes)
-    x, wgl = _INFO_GL[nodes]
-    u_lo = np.clip(a, -12.0, 12.0)
+    x, wgl = (xp.asarray(v, dt) for v in _INFO_GL[nodes])
+    u_lo = xp.clip(a, -12.0, 12.0)
     half = 0.5 * (12.0 - u_lo)
     u = u_lo[:, None] + half[:, None] * (x[None, :] + 1.0)                       # [n, K]
-    wu = half[:, None] * wgl[None, :] * np.exp(-0.5 * u * u - LOG_SQRT_2PI)     # quadrature weight x phi(u)
+    wu = half[:, None] * wgl[None, :] * xp.exp(-0.5 * u * u - LOG_SQRT_2PI)     # quadrature weight x phi(u)
     c = mq - ref
     wl = (lo[:, None] - mt[:, None] + walk[:, None] * (c[:, None] + sq[:, None] * u)) / st[:, None]
     wh = (hi[:, None] - mt[:, None] + walk[:, None] * (c[:, None] + sq[:, None] * u)) / st[:, None]
-    M = _std_moments(wl, wh)
+    M = _std_moments(wl, wh, b)
     P = len(INFO_PARAMETERS)
     K = u.shape[1]
-    Z = np.zeros((n, K, 3, P))                   # the score's coefficients of w^0, w^1, w^2: A, B, C
-    Z[..., 0, 0] = u / sq[:, None]
-    Z[..., 1, 1] = 1.0 / st[:, None]
-    Z[..., 0, 2] = u * u - 1.0
-    Z[..., 0, 3] = -1.0
-    Z[..., 2, 3] = 1.0
-    Z[..., 1, 4] = -(c[:, None] + sq[:, None] * u) / st[:, None]
+    # the score's coefficients of w^0, w^1, w^2 (A, B, C) in the parameters: [n, K, 3, P]
+    zero = xp.zeros_like(u)
+    one = xp.ones_like(u)
+    Z = xp.stack([xp.stack([u / sq[:, None], zero, u * u - 1.0, -one, zero, zero], -1),
+                  xp.stack([zero, one / st[:, None], zero, zero, -(c[:, None] + sq[:, None] * u) / st[:, None], zero],
+                           -1),
+                  xp.stack([zero, zero, zero, one, zero, zero], -1)], -2)
     # E_w[s s^T] at a node = sum_ab Z_a M_(a+b) Z_b^T; summed over the nodes with their weights as one batched matmul
     # (a [n, P, 3K] x [n, 3K, P] product), not nine 3-operand einsums (unoptimised, ~60 % of a marginal fit's time)
     # (the node weight folded into the [n, K, 3, 3] moments, so no weighted copy of Z is held)
-    Mab = np.stack([np.stack([wu * M[a + b] for b in range(3)], -1) for a in range(3)], -2)    # [n, K, 3, 3]
-    Y = Mab @ Z                                                                                # [n, K, 3, P]
-    info = np.swapaxes(Z.reshape(n, 3 * K, P), 1, 2) @ Y.reshape(n, 3 * K, P)
-    # silent: P(miss) (d log P(miss))^2 in the predictors; censored_nll's analytic gradient is -d log P(miss)
-    pr = CrossingPrediction(mq, mt, lsq, lst, walk, ref)
-    sl = Selection(lthr, lo, hi)
-    nll, g = censored_nll(pr, sl, np.zeros(n, bool), grad=True)
-    p_miss = np.exp(-nll)
+    Mab = xp.stack([xp.stack([wu * M[i + j] for j in range(3)], -1) for i in range(3)], -2)   # [n, K, 3, 3]
+    Y = Mab @ Z                                                                               # [n, K, 3, P]
+    info = xp.swapaxes(Z.reshape(n, 3 * K, P), 1, 2) @ Y.reshape(n, 3 * K, P)
+    # silent: P(miss) (d log P(miss))^2 in the predictors; -d log P(miss) is censored_nll's analytic miss gradient
+    p_raw, parts = _miss_parts(b, mq, mt, sq, st, walk, ref, lthr, lo, hi)
+    tiny = xp.finfo(dt).tiny
+    p_miss = xp.maximum(p_raw, tiny)               # exp of censored_nll's floored -log P(miss)
+    g = _miss_gradient(b, mq, mt, sq, st, walk, ref, lthr, lo, hi, p_raw, parts)
     p_seen = 1.0 - p_miss
-    s_miss = np.where((p_miss > 0)[:, None] & np.isfinite(g), -g, 0.0)
-    info[:, :5, :5] += p_miss[:, None, None] * s_miss[:, :, None] * s_miss[:, None, :]
+    s_miss = xp.where((p_miss > 0)[:, None] & xp.isfinite(g), -g, 0.0)
     # threshold: information of the detection outcome only (Bernoulli in D = d P(miss) / d log_threshold); see the
     # docstring for why the support edge is left out
-    ac = np.clip(a, -CLIP, CLIP)                                                  # no threshold: a = -inf
-    pa = np.exp(-0.5 * ac ** 2 - LOG_SQRT_2PI)
+    ac = xp.clip(a, -CLIP, CLIP)                                                  # no threshold: a = -inf
+    pa = xp.exp(-0.5 * ac ** 2 - LOG_SQRT_2PI)
     wl_a = (lo - mt + walk * (c + sq * ac)) / st
     wh_a = (hi - mt + walk * (c + sq * ac)) / st
-    D = pa * (ndtr(np.clip(wh_a, -CLIP, CLIP)) - ndtr(np.clip(wl_a, -CLIP, CLIP))) / sq
-    D = np.where(np.isfinite(D), D, 0.0)
-    tiny = np.finfo(np.float64).tiny
+    D = pa * (b.ndtr(xp.clip(wh_a, -CLIP, CLIP)) - b.ndtr(xp.clip(wl_a, -CLIP, CLIP))) / sq
+    D = xp.where(xp.isfinite(D), D, 0.0)
     ok = (p_miss > tiny) & (p_seen > tiny)
-    info[:, :5, 5] = np.where(ok[:, None], D[:, None] * s_miss / np.maximum(p_seen, tiny)[:, None], 0.0)
-    info[:, 5, :5] = info[:, :5, 5]
-    info[:, 5, 5] = np.where(ok, D * D / np.maximum(p_miss * p_seen, tiny), 0.0)
-    info = 0.5 * (info + np.swapaxes(info, 1, 2))
+    col = xp.where(ok[:, None], D[:, None] * s_miss / xp.maximum(p_seen, tiny)[:, None], 0.0)          # [n, 5]
+    d55 = xp.where(ok, D * D / xp.maximum(p_miss * p_seen, tiny), 0.0)
+    # the selected part has no log_threshold row or column (Z's last column is zero): add the miss block and the
+    # threshold border
+    miss = p_miss[:, None, None] * s_miss[:, :, None] * s_miss[:, None, :]
+    top = xp.concatenate([miss, col[:, :, None]], -1)                                                  # [n, 5, 6]
+    bottom = xp.concatenate([col[:, None, :], d55[:, None, None]], -1)                                 # [n, 1, 6]
+    info = info + xp.concatenate([top, bottom], 1)
+    info = 0.5 * (info + xp.swapaxes(info, 1, 2))
     info = info.reshape(shape + (P, P))
     if return_p_seen:
         return info, (1.0 - p_miss).reshape(shape)

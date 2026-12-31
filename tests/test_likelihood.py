@@ -203,6 +203,10 @@ def test_censored_jax_twin(dtype, x64):
                jnp.full(200, jpred.walk)]
         gj = jax.grad(lambda e: total(e))(eta)
         np.testing.assert_allclose(np.stack([np.asarray(v) for v in gj], -1), gref, rtol=1e-8, atol=1e-10)
+    # the closed-form gradient with JAX inputs, in the input dtype
+    _, ga = L.censored_nll(jpred, jsel, jnp.asarray(seen), jnp.asarray(lq, dtype), jnp.asarray(t, dtype), grad=True)
+    assert ga.dtype == dtype
+    np.testing.assert_allclose(np.asarray(ga, float), gref, rtol=tol, atol=tol)
 
 
 # ------------------------------------------------------------------------------------------------ arrival
